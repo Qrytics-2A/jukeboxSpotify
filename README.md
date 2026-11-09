@@ -18,6 +18,10 @@ Jukebox isn't code-signed (that costs the author a yearly fee), so your computer
 
 - **Windows:** "Windows protected your PC" → click **More info** → **Run anyway**.
 - **Mac:** if it says the app "can't be opened", open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Jukebox (or right-click the app in Applications → **Open**).
+- **Mac, "Jukebox is damaged and can't be opened":** the app isn't damaged; macOS says this about any downloaded app that isn't notarized. Drag Jukebox into **Applications**, then run this once in Terminal and open it again:
+  ```
+  xattr -cr /Applications/Jukebox.app
+  ```
 
 On a Mac, the first time it runs it asks whether Jukebox may control Spotify. Click **OK**: that's how it sees what's playing. It has no Dock icon; look for it in the menu bar, and for the jukebox on your screen whenever Spotify is open.
 
