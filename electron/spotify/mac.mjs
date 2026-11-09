@@ -5,6 +5,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { log } from '../log.mjs';
 
 const run = promisify(execFile);
 const SEP = '\u001f';
@@ -26,18 +27,44 @@ const COMMANDS = {
 	prev: 'tell application "Spotify" to previous track'
 };
 
-const HIDE_IF_SHOWN = `
+// Is a Spotify window on screen right now? Asked of the window server, which needs no permission at all
+// (unlike listing windows through System Events, which needs Accessibility and fails silently without it).
+const SHOWN_JXA = `
+ObjC.import('CoreGraphics');
+var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0)));
+l.some(function (w) { return w.kCGWindowOwnerName === 'Spotify' && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Width > 100 && w.kCGWindowBounds.Height > 100; }) ? 'yes' : 'no'`;
+
+// Minimize every Spotify window to the Dock, like the yellow button. That is UI scripting, which macOS only allows
+// once the user has granted Jukebox permission to control System Events; until then it fails.
+const MINIMIZE = `
 tell application "System Events"
-	if exists process "Spotify" then
-		tell process "Spotify"
-			if visible and (count of windows) > 0 then
-				set visible to false
-				return "hid"
-			end if
-		end tell
-	end if
-end tell
-return "open"`;
+	tell process "Spotify"
+		repeat with w in windows
+			set value of attribute "AXMinimized" of w to true
+		end repeat
+	end tell
+end tell`;
+
+// The fallback that needs no permission: hide the whole app (Cmd+H). (In JXA a method without arguments is
+// written as a property, so `.hide` is the call.)
+const HIDE_JXA = `
+ObjC.import('AppKit');
+var a = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.spotify.client');
+if (a.count > 0) a.objectAtIndex(0).hide;
+'ok'`;
+const UNHIDE_JXA = HIDE_JXA.replace('.hide;', '.unhide;');
+
+// Bring back a window that was minimized to the Dock (best effort; the caller then raises the app).
+const RESTORE = `
+tell application "System Events"
+	tell process "Spotify"
+		try
+			repeat with w in windows
+				if (value of attribute "AXMinimized" of w) is true then set value of attribute "AXMinimized" of w to false
+			end repeat
+		end try
+	end tell
+end tell`;
 
 const num = (v) => {
 	const n = Number(String(v).replace(',', '.'));
@@ -120,8 +147,21 @@ export function createMacProvider() {
 			// Dock does: raise the window, reopen it if it was closed (AppleScript's `activate` does nothing for
 			// a running app with no window), launch it if quit. If System Events is refused, it only ever opens.
 			if (cmd === 'focus') {
-				const { stdout } = await run('osascript', ['-e', HIDE_IF_SHOWN], { timeout: 4000 }).catch(() => ({ stdout: '' }));
-				if (stdout.trim() !== 'hid') await run('open', ['-a', 'Spotify'], { timeout: 4000 }).catch(() => {});
+				const shown = await run('osascript', ['-l', 'JavaScript', '-e', SHOWN_JXA], { timeout: 4000 }).then((r) => r.stdout.trim() === 'yes', () => false);
+				if (shown) {
+					// Prefer a real minimize; if macOS won't let Jukebox script System Events, hide the app instead.
+					const how = await run('osascript', ['-e', MINIMIZE], { timeout: 4000 }).then(() => 'minimized', (err) => {
+						log('spotify button: minimize refused, hiding instead', String(err.stderr || err.message).trim().slice(0, 200));
+						return null;
+					});
+					if (how) return log('spotify button: minimized Spotify');
+					await run('osascript', ['-l', 'JavaScript', '-e', HIDE_JXA], { timeout: 4000 }).catch((err) => log('spotify button: could not hide Spotify', err.message));
+					return log('spotify button: hid Spotify');
+				}
+				// Nothing on screen: bring back a minimized or hidden window, or launch Spotify if it was closed.
+				await run('osascript', ['-l', 'JavaScript', '-e', UNHIDE_JXA], { timeout: 4000 }).catch(() => {});
+				await run('osascript', ['-e', RESTORE], { timeout: 4000 }).catch(() => {});
+				await run('open', ['-a', 'Spotify'], { timeout: 4000 }).catch((err) => log('spotify button: could not open Spotify', err.message));
 				return;
 			}
 			if (!COMMANDS[cmd]) return;
