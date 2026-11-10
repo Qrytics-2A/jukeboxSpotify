@@ -794,6 +794,8 @@ pub fn run() {
             }
 
             // The tray / menu-bar icon and its menu.
+            let show = MenuItem::with_id(app, "show", "Show jukebox", true, None::<&str>)?;
+            let sep0 = PredefinedMenuItem::separator(app)?;
             let on_top = CheckMenuItem::with_id(app, "on_top", "Keep on top of other windows", true, prefs.on_top, None::<&str>)?;
             let pinned = CheckMenuItem::with_id(app, "pinned", "Show jukebox even when Spotify is closed", true, shared(&handle).core.lock().unwrap().pinned, None::<&str>)?;
             let login = CheckMenuItem::with_id(app, "login", "Boot on Spotify startup", true, prefs.open_at_login, None::<&str>)?;
@@ -801,7 +803,7 @@ pub fn run() {
             let logs = MenuItem::with_id(app, "logs", "Open log folder", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Jukebox", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&on_top, &pinned, &login, &reset, &logs, &sep1, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show, &sep0, &on_top, &pinned, &login, &reset, &logs, &sep1, &quit_item])?;
             *shared(&handle).tray.lock().unwrap() = Some(TrayItems { on_top, pinned, login });
 
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
@@ -812,6 +814,12 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
+                    // The way back after the lid's minimize button. (On macOS a menu that opens on left click can
+                    // swallow the icon's click event, so bringing the jukebox back cannot rely on that event alone.)
+                    "show" => {
+                        shared(app).core.lock().unwrap().minimized = false;
+                        start_intro(app);
+                    }
                     "on_top" => {
                         let now = !shared(app).core.lock().unwrap().prefs.on_top;
                         set_on_top(app, now, true);
