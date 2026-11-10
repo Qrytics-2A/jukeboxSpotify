@@ -30,3 +30,26 @@ body {
 * {
 	box-sizing: border-box;
 }
+
+/* ── Tauri build only (bridge.ts adds `tauri` to <html>) ──
+   The desktop window is the system's WebKit, not Chromium. There, `-webkit-font-smoothing: none` switches text
+   anti-aliasing off entirely, so the pixel font comes out jagged and hard to read; and a stepped opacity
+   transition looks choppy instead of crisp. The Electron look is unchanged. */
+html.tauri body {
+	-webkit-font-smoothing: antialiased;
+	text-rendering: geometricPrecision;
+}
+
+html.tauri .stage .line {
+	transition:
+		opacity 0.28s ease-out,
+		transform 0.28s ease-out;
+}
+
+/* The cube is drawn as one 1-unit-tall rect per pixel row, skewed onto each face. The system WebKit anti-aliases the
+   skewed edges, so a hairline of the desktop can show between two rows (tiny light dots on the top face). Letting each
+   row run a hair into the next one, which is painted over it, closes the gaps. Row rects only; the 16-unit shade
+   overlays are left alone. */
+html.tauri .cube rect[height='1'] {
+	height: 1.08px;
+}

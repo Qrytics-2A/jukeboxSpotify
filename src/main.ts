@@ -1,3 +1,4 @@
+import './bridge';
 import '@fontsource-variable/pixelify-sans/wght.css';
 import './app.css';
 import { mount } from 'svelte';

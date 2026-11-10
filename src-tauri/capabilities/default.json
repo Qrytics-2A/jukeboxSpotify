@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The jukebox window: events from the Rust side, nothing else.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

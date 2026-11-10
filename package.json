@@ -14,16 +14,21 @@
 		"check": "svelte-check --tsconfig ./tsconfig.json",
 		"icons": "node scripts/make-icons.mjs",
 		"dist:mac": "npm run build && electron-builder --mac",
-		"dist:win": "npm run build && electron-builder --win"
+		"dist:win": "npm run build && electron-builder --win",
+		"tauri:dev": "tauri dev",
+		"tauri:dev:mock": "JUKEBOX_MOCK=1 tauri dev",
+		"tauri:build": "tauri build"
 	},
 	"engines": {
 		"node": ">=22"
 	},
 	"dependencies": {
-		"@fontsource-variable/pixelify-sans": "^5.2.0"
+		"@fontsource-variable/pixelify-sans": "^5.2.0",
+		"@tauri-apps/api": "^2.12.4"
 	},
 	"devDependencies": {
 		"@sveltejs/vite-plugin-svelte": "^6.2.4",
+		"@tauri-apps/cli": "^2.12.4",
 		"electron": "^45.2.3",
 		"electron-builder": "^26.18.0",
 		"svelte": "^5.51.0",
