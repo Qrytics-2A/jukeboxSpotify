@@ -57,6 +57,22 @@ npm run dist:mac   # or dist:win — builds the installer into release/
 ```
 Needs Node 22+. If Electron's binary is missing after `npm install`, run `node node_modules/electron/install.js`.
 
+### Rust version (Tauri), macOS
+A rewrite of the desktop side in Rust lives in `src-tauri/` on the `rust-tauri` branch. The Svelte UI, the pixel art and
+the fonts are the same files; only the window, tray, Spotify access and settings are Rust. The installers above are
+still the Electron build.
+```
+npm install
+npm run tauri:dev:mock   # fake Spotify
+npm run tauri:dev        # real Spotify
+npm run tauri:build      # .dmg in src-tauri/target/release/bundle/dmg/
+```
+Needs Node 22+ and a Rust toolchain ([rustup](https://rustup.rs)). It saves its settings, position and log in the same
+folder as the Electron build, so the two can be swapped without losing them.
+
+Status: macOS works. The Windows side is written (`src-tauri/src/spotify/win.rs`, which runs the same PowerShell bridge)
+but has not been tested, so CI does not build it and no Windows installer comes from this branch yet.
+
 ### Releasing
 Installers are built by GitHub Actions (`.github/workflows/release.yml`) on a Windows and a Mac machine. To publish one:
 ```
@@ -68,6 +84,7 @@ When the build finishes, the installers appear on the repo's Releases page.
 ## Layout
 - `electron/main.mjs` — tray, transparent click-through window, show/hide with Spotify
 - `electron/spotify/` — `mac.mjs`, `win.mjs` + `win-bridge.ps1`, `mock.mjs`
+- `src-tauri/` — the Rust version: `src/lib.rs` (tray, window, prefs, drag), `src/spotify/` (`mac.rs`, `win.rs`, `mock.rs`), `src/bridge.ts` connects the UI to it
 - `src/App.svelte` — the jukebox (all UI)
 - `src/pixels.ts` — generated pixel art, no image files: the cube, the music discs (13 colour schemes × 10 designs, picked per song) and the controls
 - `scripts/make-icons.mjs` — draws the app and tray icons from that same pixel art

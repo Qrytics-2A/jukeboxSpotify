@@ -1,0 +1,39 @@
+name: Tauri (macOS)
+
+# Builds the Rust (Tauri) version of Jukebox for Apple silicon and attaches the .dmg to the run as an artifact.
+# It does NOT publish a Release: the Electron workflow (release.yml) still owns that. Windows is ported in
+# src-tauri but not verified, so it is not built here.
+on:
+  push:
+    branches: [rust-tauri]
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - run: npm run check
+
+      # Runs `npm run build` first (beforeBuildCommand), then compiles and bundles the app.
+      - run: npm run tauri:build -- --bundles dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jukebox-tauri-macos
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
