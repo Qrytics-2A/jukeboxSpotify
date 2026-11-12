@@ -105,11 +105,21 @@
 			window.jukebox?.dragEnd();
 		}
 		else press();
+		unfocus();
 	}
 	function press() {
 		if (!hasTrack && !s.running) return;
 		playClick(); // the box itself is the most-pressed button, so it clicks too
 		window.jukebox?.control('toggle');
+	}
+	/**
+	 * A mouse click can leave its dashed focus outline behind (the browser shows :focus-visible
+	 * "sometimes", once it decides the click deserves a visible focus). Pointer-up only ever follows
+	 * a real pointer, never a keyboard press, so releasing focus here can never steal a keyboard
+	 * user's place or outline.
+	 */
+	function unfocus() {
+		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 	}
 
 	function onWheel(e: WheelEvent) {
@@ -168,6 +178,7 @@
 	function volUp() {
 		if (!volDrag) return;
 		volDrag = false;
+		unfocus();
 		if (s.volume !== null) window.jukebox?.setVolume(s.volume);
 	}
 	function volKey(e: KeyboardEvent) {
@@ -453,6 +464,7 @@
 	function sizeUp() {
 		if (!sizeDrag) return;
 		sizeDrag = null;
+		unfocus();
 		setZoom(zoom, true);
 	}
 	function sizeKey(e: KeyboardEvent) {
@@ -717,7 +729,11 @@
 						aria-pressed={pressed}
 						onpointerenter={() => interactive(true)}
 						onpointerleave={() => interactive(false)}
-						onclick={() => (playClick(), act())}
+						onclick={(e) => {
+							playClick();
+							if (e.detail !== 0) unfocus(); // keyboard Enter reports detail 0 and keeps its outline
+							act();
+						}}
 						onkeydown={(e) => onActivateKey(e, () => (playClick(), act()))}
 					>
 						<rect class="pad__hit" x="-1" y="-1" width="12" height="13" fill="transparent" />
