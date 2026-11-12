@@ -271,6 +271,24 @@
 		const hi = place.dw - EDGE - (place.cx + half); // most shift that keeps the right edge on screen
 		return Math.round(Math.max(lo, Math.min(hi, 0))); // as close to centred as the screen allows
 	});
+	// When the box is at the top of the screen the floating text would leave it, so the text drops
+	// below the box instead (see .line--below). Measured live: the window can hang off-screen, so only
+	// the text's screen position counts. It unflips once the box is back down, with a gap so it can't flicker.
+	let lineBelow = $state(false);
+	let lineEl: HTMLParagraphElement | undefined = $state();
+	$effect(() => {
+		const showing = !!(flash || warning || songShown);
+		if (!showing) {
+			lineBelow = false;
+			return;
+		}
+		if (lineBelow) {
+			if (place.fy > 0.6) lineBelow = false;
+			return;
+		}
+		if (!lineEl || place.fy >= 0.5) return;
+		if (window.screenY + lineEl.getBoundingClientRect().top < 8) lineBelow = true;
+	});
 	const shadow = $derived.by(() => {
 		const dx = Math.max(-1, Math.min(1, (place.fx - 0.5) * 2)); // -1 far left .. 0 under the sun .. 1 far right
 		const t = Math.abs(dx);
@@ -587,8 +605,10 @@
 		class:line--flash={!!flash}
 		class:line--warn={!flash && !!warning}
 		class:line--show={!!flash || !!warning || songShown}
+		class:line--below={lineBelow}
 		aria-hidden={songShown && !flash && !warning}
 		aria-live="polite"
+		bind:this={lineEl}
 		bind:clientWidth={lineW}
 		style="--linex: {lineShift}px"
 	>
@@ -932,6 +952,18 @@
 	.line--show {
 		opacity: 1;
 		transform: none;
+	}
+
+	/* When the box is up top the text would leave the screen, so it drops below the box instead
+	   (see `lineBelow`): taken out of flow into the shadow space under the box. It must NOT stay in
+	   flow: as the last flex item it pushed the whole rig (and the box) upward, which moved the box
+	   from under the pointer and flickered the tooltip in and out. */
+	.line--below {
+		position: absolute;
+		left: 50%;
+		bottom: 4px;
+		margin-bottom: 0;
+		translate: calc(-50% + var(--linex, 0px)) 0;
 	}
 
 	.line--flash {

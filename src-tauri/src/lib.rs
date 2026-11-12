@@ -20,8 +20,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Monitor, RunEvent, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt as _;
 
-// Wide enough that a long shadow cast to either side is not clipped by the window's edge.
-const WIDTH: f64 = 480.0; // the shadow reaches ~94px past the box at a screen edge, plus ~40px of glow
+// Wide enough that neither the cast shadow nor the floating song text is clipped by the window's edge:
+// the shadow reaches ~94px past the box at a screen edge (plus ~40px of glow), and the up-to-300px text
+// is shifted up to ~135px sideways to stay on screen, so it needs that room beside the box.
+const WIDTH: f64 = 560.0;
 // The window is mostly empty space around the box: room above for the disc's flight and the song tooltip, and
 // BOTTOM_PAD below for the shadow. The box (BOX_MAX px square) is centred, BOTTOM_PAD up from the bottom.
 // BOTTOM_PAD must match `.stage { padding-bottom }` in src/App.svelte.
@@ -50,7 +52,7 @@ impl Default for Prefs {
 }
 
 /// A rectangle in logical (point) coordinates.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Area {
     x: f64,
     y: f64,
@@ -193,10 +195,87 @@ fn box_top(scale: f64) -> f64 {
 /// dragged anywhere, including entirely off-screen, where the box could not be found again.
 fn clamp_box(x: f64, y: f64, a: Area, scale: f64) -> (f64, f64) {
     let (bl, bt, bp) = (box_left(scale), box_top(scale), box_px(scale));
+    // Headroom above the box: hover (1.02) and the beat (1.03) grow it upward from its base by ~5%,
+    // and the lid's size nub sits right at its top edge. Without this the nub slides off the screen
+    // when the box is dragged flush to the top.
+    let top_pad = (bp * 0.06).ceil() + 4.0;
     (
         x.clamp(a.x - bl, (a.x + a.w - bl - bp).max(a.x - bl)),
-        y.clamp(a.y - bt, (a.y + a.h - bt - bp).max(a.y - bt)),
+        y.clamp(a.y - bt + top_pad, (a.y + a.h - bt - bp).max(a.y - bt + top_pad)),
     )
+}
+
+/// One rect around every display's work area. While dragging, the box is clamped to this instead of
+/// to the display under the pointer: switching the clamp from one display to the next mid-drag pinned
+/// the box at the seam until the pointer was a whole box past it, so crossing monitors felt stuck and
+/// then jumped. The union keeps the motion continuous; with one monitor it is just its work area.
+fn union_area(all: &[Area]) -> Option<Area> {
+    let mut u: Option<Area> = None;
+    for b in all {
+        u = Some(match u {
+            None => *b,
+            Some(p) => Area {
+                x: p.x.min(b.x),
+                y: p.y.min(b.y),
+                w: (p.x + p.w).max(b.x + b.w) - p.x.min(b.x),
+                h: (p.y + p.h).max(b.y + b.h) - p.y.min(b.y),
+            },
+        });
+    }
+    u
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> Area {
+        Area { x: 0.0, y: 0.0, w: 1440.0, h: 852.0 }
+    }
+
+    /// Dragging flush to the top must leave room for the lid's nub plus the hover/beat growth (~5%).
+    #[test]
+    fn top_edge_keeps_headroom_for_the_nub() {
+        for scale in [1.0, 0.45] {
+            let (_, y) = clamp_box(0.0, -5000.0, area(), scale);
+            let need = (box_px(scale) * 0.06).ceil() + 4.0;
+            let top = y + box_top(scale);
+            assert!(top + 1e-9 >= need, "scale {scale}: box top {top}, need {need}");
+        }
+    }
+
+    #[test]
+    fn interior_position_passes_through() {
+        assert_eq!(clamp_box(100.0, 100.0, area(), 1.0), (100.0, 100.0));
+    }
+
+    #[test]
+    fn union_spans_monitors() {
+        let a = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let b = Area { x: 1920.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        assert_eq!(union_area(&[a, b]), Some(Area { x: 0.0, y: 0.0, w: 3840.0, h: 1080.0 }));
+        assert_eq!(union_area(&[a]), Some(a));
+        assert_eq!(union_area(&[]), None);
+    }
+
+    /// Sweeping the drag target across a monitor seam must move every step: no sticking, no jumping.
+    #[test]
+    fn drag_crosses_seam_without_sticking() {
+        let a = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let b = Area { x: 1920.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let u = union_area(&[a, b]).unwrap();
+        let mut last: Option<f64> = None;
+        let mut x = 1500.0;
+        while x < 2300.0 {
+            let (cx, _) = clamp_box(x, 300.0, u, 1.0);
+            if let Some(p) = last {
+                assert!(cx >= p, "stuck at the seam near x={x}");
+                assert!(cx - p <= 10.0 + 1e-9, "jumped at the seam near x={x}");
+            }
+            last = Some(cx);
+            x += 10.0;
+        }
+    }
 }
 
 fn area_of(m: &Monitor) -> Area {
@@ -317,8 +396,9 @@ fn saved_position(app: &AppHandle, s: &Shared, scale: f64) -> Option<(f64, f64)>
     let p: P = serde_json::from_str(&std::fs::read_to_string(pos_file(s)).ok()?).ok()?;
     let m = monitor_at(app, p.x + WIDTH / 2.0, p.y + HEIGHT / 2.0)?;
     let c = clamp_box(p.x, p.y, area_of(&m), scale);
-    // still fully on a display; anything else resets to the corner
-    if (c.0 - p.x).abs() < 0.5 && (c.1 - p.y).abs() < 0.5 {
+    // A saved spot rounded to whole pixels can sit up to half a pixel past the clamp; anything
+    // further out is genuinely off-screen and resets to the corner.
+    if (c.0 - p.x).abs() < 1.0 && (c.1 - p.y).abs() < 1.0 {
         Some(c)
     } else {
         None
@@ -636,9 +716,11 @@ fn drag_start(app: AppHandle) {
             let Some((gx, gy)) = grab else { return };
             let Some(w) = window(&app) else { return };
             let Some((cx, cy)) = cursor_logical(&app, &w) else { continue };
-            // Clamp against the display under the pointer, so the box can be carried between monitors.
+            // Clamp against the union of all work areas (see union_area): the box glides across
+            // monitor seams instead of sticking at each one.
             let (tx, ty) = ((cx - gx).round(), (cy - gy).round());
-            let (x, y) = match monitor_at(&app, cx, cy).map(|m| area_of(&m)) {
+            let areas: Vec<Area> = monitors(&app).0.iter().map(area_of).collect();
+            let (x, y) = match union_area(&areas) {
                 Some(a) => clamp_box(tx, ty, a, scale),
                 None => (tx, ty),
             };

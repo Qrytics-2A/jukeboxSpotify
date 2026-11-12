@@ -18,12 +18,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Win {
     stopped: Arc<AtomicBool>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    stdin: Arc<tokio::sync::Mutex<Option<ChildStdin>>>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 pub fn create() -> Win {
-    Win { stopped: Arc::new(AtomicBool::new(false)), stdin: Arc::new(Mutex::new(None)), child: Arc::new(Mutex::new(None)) }
+    Win { stopped: Arc::new(AtomicBool::new(false)), stdin: Arc::new(tokio::sync::Mutex::new(None)), child: Arc::new(Mutex::new(None)) }
 }
 
 fn script_path() -> std::io::Result<std::path::PathBuf> {
@@ -39,14 +39,17 @@ fn unavailable() -> SpotifyState {
 }
 
 impl Win {
+    /// Writes are serialized: a second command waits for the first instead of finding the pipe
+    /// taken and dropping its line (a fast volume drag used to lose its final value this way). A failed
+    /// write means the bridge is already dead, so the pipe is dropped and the supervisor restarts it.
     fn send(&self, line: String) {
         let stdin = self.stdin.clone();
         tauri::async_runtime::spawn(async move {
-            let taken = stdin.lock().unwrap().take();
-            if let Some(mut s) = taken {
+            let mut g = stdin.lock().await;
+            if let Some(s) = g.as_mut() {
                 let ok = s.write_all(format!("{line}\n").as_bytes()).await.is_ok() && s.flush().await.is_ok();
-                if ok {
-                    *stdin.lock().unwrap() = Some(s);
+                if !ok {
+                    g.take();
                 }
             }
         });
@@ -86,7 +89,7 @@ impl Provider for Win {
                     }
                 };
                 log!("powershell bridge started pid={:?}", child.id());
-                *stdin_slot.lock().unwrap() = child.stdin.take();
+                *stdin_slot.lock().await = child.stdin.take();
                 let stdout = child.stdout.take();
                 let stderr = child.stderr.take();
                 *child_slot.lock().unwrap() = Some(child);
@@ -121,7 +124,7 @@ impl Provider for Win {
                         }
                     }
                 }
-                *stdin_slot.lock().unwrap() = None;
+                *stdin_slot.lock().await = None;
                 child_slot.lock().unwrap().take();
                 log!("powershell bridge exited");
                 if stopped.load(Ordering::SeqCst) {
@@ -135,7 +138,11 @@ impl Provider for Win {
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        *self.stdin.lock().unwrap() = None; // closing stdin makes the script exit
+        // Closing stdin makes the script exit. try_lock: a write in flight keeps the pipe, and the
+        // kill below still ends the script; its writer then drops the dead pipe on its own.
+        if let Ok(mut g) = self.stdin.try_lock() {
+            g.take();
+        }
         if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.start_kill();
         }

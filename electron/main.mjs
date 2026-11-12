@@ -14,8 +14,10 @@ import { fileURLToPath } from 'node:url';
 import { createProvider } from './spotify/index.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-// Wide enough that a long shadow cast to either side is not clipped by the window's edge.
-const WIDTH = 480; // the shadow reaches ~94px past the box at a screen edge, plus ~40px of glow
+// Wide enough that neither the cast shadow nor the floating song text is clipped by the window's edge:
+// the shadow reaches ~94px past the box at a screen edge (plus ~40px of glow), and the up-to-300px text
+// is shifted up to ~135px sideways to stay on screen, so it needs that room beside the box.
+const WIDTH = 560;
 // The window is mostly empty space around the box: room above for the disc's flight and the song
 // tooltip, and BOTTOM_PAD below for the shadow. The box (BOX px square) is centred, BOTTOM_PAD up from
 // the bottom. BOTTOM_PAD must match `.stage { padding-bottom }` in src/App.svelte.
@@ -38,9 +40,13 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
  * window may be dragged anywhere, including entirely off-screen, where the box could not be found again.
  */
 function clampBox(x, y, area) {
+	// Headroom above the box: hover (1.02) and the beat (1.03) grow it upward from its base by ~5%,
+	// and the lid's size nub sits right at its top edge. Without this the nub slides off the screen
+	// when the box is dragged flush to the top.
+	const topPad = Math.ceil(boxPx() * 0.06) + 4;
 	return {
 		x: clamp(x, area.x - boxLeft(), area.x + area.width - boxLeft() - boxPx()),
-		y: clamp(y, area.y - boxTop(), area.y + area.height - boxTop() - boxPx())
+		y: clamp(y, area.y - boxTop() + topPad, area.y + area.height - boxTop() - boxPx())
 	};
 }
 const DEV_URL = process.env.VITE_DEV_URL;
@@ -116,7 +122,9 @@ function savedPosition() {
 		const p = JSON.parse(readFileSync(posFile(), 'utf8'));
 		const area = screen.getDisplayNearestPoint({ x: p.x + WIDTH / 2, y: p.y + HEIGHT / 2 }).workArea;
 		const c = clampBox(p.x, p.y, area);
-		if (c.x === p.x && c.y === p.y) return c; // still fully on a display; anything else resets to the corner
+		// A saved spot rounded to whole pixels can sit up to half a pixel past the clamp; anything
+		// further out is genuinely off-screen and resets to the corner.
+		if (Math.abs(c.x - p.x) < 1 && Math.abs(c.y - p.y) < 1) return c;
 	} catch {
 		// first run or unreadable file: use the default corner
 	}
@@ -336,11 +344,29 @@ app.whenReady().then(() => {
 	ipcMain.on('jukebox:drag-start', () => {
 		if (win) dragFrom = win.getPosition();
 	});
+	/**
+	 * One rect around every display's work area. While dragging, the box is clamped to this instead of
+	 * to the display under the pointer: switching the clamp from one display to the next mid-drag pinned
+	 * the box at the seam until the pointer was a whole box past it, so crossing monitors felt stuck and
+	 * then jumped. The union keeps the motion continuous; with one monitor it is just its work area.
+	 */
+	function dragArea() {
+		let x0 = Infinity;
+		let y0 = Infinity;
+		let x1 = -Infinity;
+		let y1 = -Infinity;
+		for (const d of screen.getAllDisplays()) {
+			const a = d.workArea;
+			x0 = Math.min(x0, a.x);
+			y0 = Math.min(y0, a.y);
+			x1 = Math.max(x1, a.x + a.width);
+			y1 = Math.max(y1, a.y + a.height);
+		}
+		return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+	}
 	ipcMain.on('jukebox:drag-move', (_e, dx, dy) => {
 		if (!win || !dragFrom) return;
-		// Clamp against the display under the pointer, so the box can be carried between monitors.
-		const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-		const { x, y } = clampBox(Math.round(dragFrom[0] + dx), Math.round(dragFrom[1] + dy), area);
+		const { x, y } = clampBox(Math.round(dragFrom[0] + dx), Math.round(dragFrom[1] + dy), dragArea());
 		// setBounds, not setPosition: on Windows with display scaling, setPosition can drift the size.
 		win.setBounds({ x, y, width: WIDTH, height: HEIGHT });
 		sendPlace();

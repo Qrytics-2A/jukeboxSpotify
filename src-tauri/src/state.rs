@@ -63,7 +63,7 @@ impl SpotifyState {
 }
 
 /// Control commands the UI can send.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     Toggle,
     Next,
@@ -90,5 +90,53 @@ impl Cmd {
             Self::Prev => "prev",
             Self::Focus => "focus",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line straight from the Windows PowerShell bridge: camelCase, trailing diagnostics, null volume.
+    const BRIDGE_LINE: &str = r#"{"running":true,"status":"playing","title":"Dragostea Din Tei","artist":"O-Zone","album":"DiscO-Zone","artUrl":null,"durationMs":213000.0,"positionMs":42000.0,"volume":null,"error":null,"session":true,"raw":"Playing"}"#;
+
+    #[test]
+    fn bridge_line_parses() {
+        let s: SpotifyState = serde_json::from_str(BRIDGE_LINE).unwrap();
+        assert!(s.running);
+        assert_eq!(s.status, "playing");
+        assert_eq!(s.title, "Dragostea Din Tei");
+        assert_eq!(s.artist, "O-Zone");
+        assert_eq!(s.volume, None);
+        assert_eq!(s.session, Some(true));
+        assert_eq!(s.raw.as_deref(), Some("Playing"));
+    }
+
+    #[test]
+    fn bridge_volume_parses() {
+        let s: SpotifyState = serde_json::from_str(&BRIDGE_LINE.replace("\"volume\":null", "\"volume\":0.6")).unwrap();
+        assert_eq!(s.volume, Some(0.6));
+    }
+
+    #[test]
+    fn visible_key_ignores_position() {
+        let mut a: SpotifyState = serde_json::from_str(BRIDGE_LINE).unwrap();
+        let mut b = a.clone();
+        b.position_ms = 98000.0;
+        b.duration_ms = 200000.0;
+        assert_eq!(a.visible_key(), b.visible_key());
+        a.title = "Other".into();
+        assert_ne!(a.visible_key(), b.visible_key());
+        b.volume = Some(0.61);
+        assert_ne!(a.visible_key(), b.visible_key());
+    }
+
+    #[test]
+    fn cmd_words_match_bridge() {
+        for (word, cmd) in [("toggle", Cmd::Toggle), ("next", Cmd::Next), ("prev", Cmd::Prev), ("focus", Cmd::Focus)] {
+            assert_eq!(Cmd::parse(word), Some(cmd));
+            assert_eq!(cmd.word(), word);
+        }
+        assert_eq!(Cmd::parse("vol 0.5"), None);
     }
 }

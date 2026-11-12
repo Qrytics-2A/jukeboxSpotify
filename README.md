@@ -57,7 +57,7 @@ npm run dist:mac   # or dist:win — builds the installer into release/
 ```
 Needs Node 22+. If Electron's binary is missing after `npm install`, run `node node_modules/electron/install.js`.
 
-### Rust version (Tauri), macOS
+### Rust version (Tauri)
 A rewrite of the desktop side in Rust lives in `src-tauri/` on the `rust-tauri` branch. The Svelte UI, the pixel art and
 the fonts are the same files; only the window, tray, Spotify access and settings are Rust. The installers above are
 still the Electron build.
@@ -65,13 +65,15 @@ still the Electron build.
 npm install
 npm run tauri:dev:mock   # fake Spotify
 npm run tauri:dev        # real Spotify
-npm run tauri:build      # .dmg in src-tauri/target/release/bundle/dmg/
+npm run tauri:build      # .dmg and/or -setup.exe under src-tauri/target/release/bundle/
 ```
 Needs Node 22+ and a Rust toolchain ([rustup](https://rustup.rs)). It saves its settings, position and log in the same
 folder as the Electron build, so the two can be swapped without losing them.
 
-Status: macOS works. The Windows side is written (`src-tauri/src/spotify/win.rs`, which runs the same PowerShell bridge)
-but has not been tested, so CI does not build it and no Windows installer comes from this branch yet.
+Status: macOS and Windows both work. Windows runs the same PowerShell bridge as the Electron build
+(`src-tauri/src/spotify/win.rs`), verified against real Spotify: state, play/pause and volume all match what the
+Electron build reports on the same machine. CI builds both (`.github/workflows/tauri-mac.yml` and `tauri-win.yml`);
+no Windows installer is published from this branch yet.
 
 ### Releasing
 Installers are built by GitHub Actions (`.github/workflows/release.yml`) on a Windows and a Mac machine. To publish one:

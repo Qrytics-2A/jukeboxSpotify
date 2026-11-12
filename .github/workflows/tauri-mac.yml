@@ -1,8 +1,8 @@
 name: Tauri (macOS)
 
 # Builds the Rust (Tauri) version of Jukebox for Apple silicon and attaches the .dmg to the run as an artifact.
-# It does NOT publish a Release: the Electron workflow (release.yml) still owns that. Windows is ported in
-# src-tauri but not verified, so it is not built here.
+# It does NOT publish a Release: the Electron workflow (release.yml) still owns that. Windows is built by
+# tauri-win.yml.
 on:
   push:
     branches: [rust-tauri]
