@@ -8,9 +8,10 @@ Get the installer for your computer from the **[latest release](../../releases/l
 
 | | File | Then |
 |---|---|---|
-| **Windows** | `Jukebox-Setup.exe` | Run it. It installs Jukebox, adds it to your Start menu and Apps list, and starts it. |
-| **Mac (Apple silicon: M1 or newer)** | `Jukebox-arm64.dmg` | Open it and drag Jukebox into **Applications**. |
-| **Mac (Intel)** | `Jukebox-x64.dmg` | Same. |
+| **Windows** | `Jukebox_<version>_x64-setup.exe` | Run it. It installs Jukebox, adds it to your Start menu and Apps list, and starts it. |
+| **Mac (Apple silicon: M1 or newer)** | `Jukebox_<version>_aarch64.dmg` | Open it and drag Jukebox into **Applications**. |
+
+Intel Macs: grab `Jukebox-x64.dmg` from the 1.0.0 release (the last Electron-built one).
 
 Not sure which Mac you have?  menu → **About This Mac**: "Chip: Apple M…" is Apple silicon, "Processor: Intel" is Intel.
 
@@ -60,7 +61,7 @@ Needs Node 22+. If Electron's binary is missing after `npm install`, run `node n
 ### Rust version (Tauri)
 A rewrite of the desktop side in Rust lives in `src-tauri/` on the `rust-tauri` branch. The Svelte UI, the pixel art and
 the fonts are the same files; only the window, tray, Spotify access and settings are Rust. The installers above are
-still the Electron build.
+this Rust build.
 ```
 npm install
 npm run tauri:dev:mock   # fake Spotify
@@ -72,8 +73,8 @@ folder as the Electron build, so the two can be swapped without losing them.
 
 Status: macOS and Windows both work. Windows runs the same PowerShell bridge as the Electron build
 (`src-tauri/src/spotify/win.rs`), verified against real Spotify: state, play/pause and volume all match what the
-Electron build reports on the same machine. CI builds both (`.github/workflows/tauri-mac.yml` and `tauri-win.yml`);
-no Windows installer is published from this branch yet.
+Electron build reports on the same machine. CI builds both (`.github/workflows/tauri-mac.yml` and `tauri-win.yml`),
+and tagged releases ship these Rust installers (see Releasing).
 
 ### Releasing
 Installers are built by GitHub Actions (`.github/workflows/release.yml`) on a Windows and a Mac machine. To publish one:
