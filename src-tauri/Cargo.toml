@@ -1,6 +1,6 @@
 [package]
 name = "jukebox"
-version = "1.0.2"
+version = "1.0.3"
 description = "A Minecraft-style jukebox mini-player that opens by itself when Spotify does."
 edition = "2021"
 rust-version = "1.80"
