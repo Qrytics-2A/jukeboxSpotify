@@ -4,16 +4,14 @@ A Minecraft jukebox that sits on your desktop and opens by itself when Spotify d
 
 ## Download
 
-**Release status** — Version 1.0.14 is under Microsoft Defender review. Do not install that version. Windows builds now use native media APIs. Publication of the next installer is pending security review.
-
-When available, download an installer from [GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases/latest).
+[Download Jukebox-Setup.exe for Windows x64](https://github.com/Qrytics-2A/jukeboxSpotify/releases/latest/download/Jukebox-Setup.exe) or check [GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases) for available platforms. Version 1.0.15 uses native Windows media APIs.
 
 | Platform | File | Installation |
 |---|---|---|
 | Windows x64 | Jukebox-Setup.exe | Open the installer and follow its prompts. |
 | Mac with Apple silicon | Jukebox.dmg | Open the disk image and drag Jukebox into Applications. |
 
-The installers are unsigned. If security software blocks a file, leave it blocked and report the version and detection name. Each new release includes SHA256SUMS.txt to check download integrity.
+The installers are unsigned. If security software blocks a file, leave it blocked and report the version and detection name. Windows releases include SHA256SUMS.txt to check download integrity.
 
 On a Mac, the first time it runs it asks whether Jukebox may control Spotify. Click **OK**: that's how it sees what's playing. It has no Dock icon; look for it in the menu bar, and for the jukebox on your screen whenever Spotify is open.
 
@@ -74,7 +72,7 @@ and tagged releases ship these Rust installers (see Releasing).
 ### Releasing
 After security review, push a version tag matching package.json, such as `v1.0.15`. Keep Cargo.toml and both lockfiles in sync. The Release workflow tests both platforms before publishing either installer. Pushes to main and manual runs test the source. For a manual packaging check, select **Build installer artifacts after testing**. Only a version tag publishes a release.
 
-[GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases) includes Jukebox-Setup.exe for Windows, Jukebox.dmg for macOS and SHA256SUMS.txt for verification. Use the installer for your platform, not the source archive.
+[GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases) can include Jukebox-Setup.exe for Windows, Jukebox.dmg for macOS and SHA256SUMS.txt for verification. Use the installer for your platform, not the source archive.
 
 ## Layout
 - `electron/main.mjs` — tray, transparent click-through window, show/hide with Spotify
