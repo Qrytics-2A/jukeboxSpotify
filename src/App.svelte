@@ -428,7 +428,15 @@
 	/** Overall shadow strength, applied to the cast shadow and both contact edges alike: 1 is the previous
 	 *  darkness, lower is lighter. The position-dependent shading below varies around this. */
 	const SHADOW_GAIN = 0.68;
-	let place = $state<{ fx: number; fy: number; cx?: number; dw?: number; margins?: number[]; menuArea?: number[]; roomAboveBase?: number; leftRoom?: number; rightRoom?: number }>({ fx: 0.5, fy: 1 });
+	let positioned = $state(false);
+	let prefsLoaded = $state(false);
+	let startupSent = false;
+	$effect(() => {
+		if (!positioned || !prefsLoaded || startupSent) return;
+		startupSent = true;
+		void tick().then(() => window.jukebox?.layoutReady?.());
+	});
+	let place = $state<{ fx: number; fy: number; uiScale?: number; cx?: number; dw?: number; margins?: number[]; menuArea?: number[]; roomAboveBase?: number; leftRoom?: number; rightRoom?: number }>({ fx: 0.5, fy: 1 });
 
 	// ── Keep the floating text on the screen ──
 	// The text is centred on the box and can be wider than it, so beside a screen edge its overhang is cut
@@ -442,23 +450,15 @@
 		const hi = place.dw - EDGE - (place.cx + half); // most shift that keeps the right edge on screen
 		return Math.round(Math.max(lo, Math.min(hi, 0))); // as close to centred as the screen allows
 	});
-	// When the box is at the top of the screen the floating text would leave it, so the text drops
-	// below the box instead (see .line--below). Measured live: the window can hang off-screen, so only
-	// the text's screen position counts. It unflips once the box is back down, with a gap so it can't flicker.
-	let lineBelow = $state(false);
-	let lineEl: HTMLParagraphElement | undefined = $state();
-	$effect(() => {
-		const showing = !!(flash || warning || songShown);
-		if (!showing) {
-			lineBelow = false;
-			return;
-		}
-		if (lineBelow) {
-			if (place.fy > 0.6) lineBelow = false;
-			return;
-		}
-		if (!lineEl || place.fy >= 0.5) return;
-		if (lineEl.getBoundingClientRect().top - margins[1] + (place.roomAboveBase ?? 500) - 500 < 8) lineBelow = true;
+	// Both positions are offsets from the rig's base, independent of window padding.
+	let lineHeight = $state(0);
+	const lineTop = $derived.by(() => {
+		const above = place.menuArea?.[1] ?? place.roomAboveBase ?? 500;
+		const below = (place.menuArea?.[3] ?? Infinity) - above;
+		const lift = 200 * zoom * (petMask & 4 ? 1.26 : 1) + 16;
+		const height = Math.max(41, lineHeight);
+		if (above >= lift + height + 8) return -lift - height;
+		return Math.max(8 - above, Math.min(12, below - height - 8));
 	});
 	const shadow = $derived.by(() => {
 		const dx = Math.max(-1, Math.min(1, (place.fx - 0.5) * 2)); // -1 far left .. 0 under the sun .. 1 far right
@@ -493,7 +493,9 @@
 	// context bridge back into the preload, where cloning it throws (the page-log spam this once caused).
 	onMount(() =>
 		window.jukebox?.onPlace?.((p) => {
+			if (p.dragScale !== undefined && !sizeDrag) zoom = p.dragScale;
 			place = p;
+			positioned = true;
 		})
 	);
 
@@ -519,49 +521,38 @@
 			// clamp slides the panel inward when that side runs out of space.
 			return preferredSide * panelOffset(200 * zoom, 0, 580, 1160);
 		}
-		const half = 92;
+		const half = 84 * (place.uiScale ?? 1) + 8;
 		if (place.cx === undefined || !place.dw) return 0;
 		return Math.max(half - place.cx, Math.min(0, place.dw - place.cx - half));
 	});
 	const margins = $derived(place.margins ?? [0,0,0,0]);
-	const menuHeight = $derived(editing ? 480 : 268);
+	const menuHeight = $derived((editing ? 480 : 332) * (place.uiScale ?? 1));
 	let moved = $state<{x:number;y:number} | null>(null);
 	const panel = $derived.by(() => {
 		const [left, above, width, height] = place.menuArea ?? [window.innerWidth/2,500,window.innerWidth,window.innerHeight];
-		const half = editing ? 136 : 84;
+		const half = (editing ? 136 : 84) * (place.uiScale ?? 1);
 		const limit = (v:number, a:number, b:number) => Math.max(a,Math.min(b,v));
 		return {
 			x: limit(moved?.x ?? menuShift, half+6-Math.min(left,580+margins[0]), Math.min(width-left,580+margins[2])-half-6),
 			y: limit(moved?.y ?? -menuHeight-4, 6-Math.min(above,500+margins[1]),Math.min(height-above,464+margins[3])-menuHeight-6)
 		};
 	});
-	let expanded = $state(false);
 	let grip = {x:0,y:0,id:-1};
-	let pendingOrigin = $state([0,0]);
 	function grab(e:PointerEvent) {
 		if(e.button !== 0 || !e.isPrimary) return;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-		grip = {x:e.screenX-panel.x,y:e.screenY-panel.y,id:e.pointerId};
+		grip = {x:e.clientX-panel.x,y:e.clientY-panel.y,id:e.pointerId};
 	}
 	function slide(e:PointerEvent) {
 		if (grip.id !== e.pointerId || !(e.buttons & 1) ||
 			!(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
 		const [left,above,width,height] = place.menuArea ?? [580,500,1160,964];
-		const half = editing ? 136 : 84;
-		const x = Math.max(half+6-left, Math.min(e.screenX-grip.x,width-left-half-6));
-		const y = Math.max(6-above, Math.min(e.screenY-grip.y,height-above-menuHeight-6));
+		const half = (editing ? 136 : 84) * (place.uiScale ?? 1);
+		const x = Math.max(half+6-left, Math.min(e.clientX-grip.x,width-left-half-6));
+		const y = Math.max(6-above, Math.min(e.clientY-grip.y,height-above-menuHeight-6));
 		moved = {x,y};
-		if (!expanded && (Math.abs(x)+half > 574 || y < -494 || y+menuHeight > 458)) {
-			pendingOrigin = [Math.max(0,left-580),Math.max(0,above-500)];
-			expanded = true;
-		}
 	}
 	let menuOpen = $state(false);
-	$effect(() => {
-		if (!menuOpen || !expanded) return;
-		window.jukebox?.menuSpace?.(true);
-		return () => window.jukebox?.menuSpace?.(false);
-	});
 	let loginOn = $state(false);
 	/** "Close jukebox" was pressed once; a second press within 3s quits. */
 	let confirming = $state(false);
@@ -570,7 +561,6 @@
 
 	async function openMenu() {
 		moved = null;
-		expanded = false;
 		menuOpen = true;
 		await tick();
 		closeBtn?.focus({preventScroll:true});
@@ -616,8 +606,9 @@
 		}
 	}
 
-	// ── Size: the nub on the lid. Drag it down to shrink the jukebox, up to grow it, up to the default size ──
-	const ZOOM_MIN = 0.45; // keep in step with BOX_MIN_SCALE in electron/main.mjs
+	// ── Size: the nub on the lid. Drag it down to shrink the jukebox, up to grow it ──
+	const ZOOM_MIN = 0.45;
+	const ZOOM_MAX = 3;
 	/**
 	 * The peg's geometry, in the cube's 32-unit viewBox. It stands on the lid's back corner (the lid's top
 	 * vertex is at 16,0): a diamond base with half-width `a`, raised by `h`. Its three visible faces are
@@ -649,11 +640,11 @@
 	let zoom = $state(1);
 	let sizeDrag: { y: number; z: number } | null = null;
 	let sizeRaf = 0;
-	/** Over how many screen pixels of dragging the size goes from smallest to largest. */
+	/** Pixels of lid travel per 100 percentage points. */
 	const SIZE_RANGE = 260;
 
 	function setZoom(z: number, final = false) {
-		zoom = Math.max(ZOOM_MIN, Math.min(1, z));
+		zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
 		// The main process only needs it for hit-testing and keeping the box on-screen: once per frame while
 		// dragging, then once more with `final` on release, which also saves it.
 		cancelAnimationFrame(sizeRaf);
@@ -844,10 +835,11 @@
 	// the Spotify state below from ever being wired up.
 	onMount(() =>
 		window.jukebox?.onPrefs?.((p) => {
+			prefsLoaded = true;
 			onTop = p.onTop;
 			loginOn = p.openAtLogin;
 			clickSounds = p.clickSounds ?? true;
-			if (!sizeDrag && p.boxScale) zoom = Math.max(ZOOM_MIN, Math.min(1, p.boxScale));
+			if (!sizeDrag && p.boxScale) zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, p.boxScale));
 		})
 	);
 
@@ -905,30 +897,27 @@
 {/snippet}
 
 
-<div class="stage" style:left={"clamp(0px, 100vw - 1160px, " + (margins[0] || pendingOrigin[0]) + "px)"}
-	style:top={"clamp(0px, 100vh - 964px, " + (margins[1] || pendingOrigin[1]) + "px)"} class:stage--playing={playing} class:stage--drop={anim?.phase === 'drop'} style="--zoom: {zoom}">
-	<p
-		class="line"
-		class:line--flash={!!flash}
-		class:line--warn={!flash && !!warning}
-		class:line--show={!!flash || !!warning || songShown}
-		class:line--below={lineBelow}
-		class:aboveBird={!!(petMask & 4) && !lineBelow}
-		class:hideForMenu={menuOpen}
-		aria-hidden={songShown && !flash && !warning}
-		aria-live="polite"
-		bind:this={lineEl}
-		bind:clientWidth={lineW}
-		style="--linex: {lineShift}px"
-	>
-		{#if flash ?? warning}
-			{flash ?? warning}
-		{:else if songShown}
-			<span class="tip"><span class="line__label">Now playing:</span> <span class="line__song">{name}</span></span>
-		{/if}
-	</p>
-
+<div class="stage" class:starting={!!window.jukebox?.layoutReady && !(positioned && prefsLoaded)} style:transform={`translate3d(${margins[0]}px, ${margins[1]}px, 0)`} class:stage--playing={playing} class:stage--drop={anim?.phase === 'drop'} style="--zoom: {zoom}">
 	<div class="rig" class:rig--drag={dragging} role="group" aria-label="Jukebox">
+		<p
+			class="line"
+			class:line--flash={!!flash}
+			class:line--warn={!flash && !!warning}
+			class:line--show={!!flash || !!warning || songShown}
+			class:hideForMenu={menuOpen}
+			aria-hidden={songShown && !flash && !warning}
+			aria-live="polite"
+			bind:offsetHeight={lineHeight}
+			style:top={"calc(100% + " + lineTop + "px)"}
+			bind:clientWidth={lineW}
+			style="--linex: {lineShift}px; --reading: {place.uiScale ?? 1}"
+		>
+			{#if flash ?? warning}
+				{flash ?? warning}
+			{:else if songShown}
+				<span class="tip"><span class="line__label">Now playing:</span> <span class="line__song">{name}</span></span>
+			{/if}
+		</p>
 		<!-- One object: the cube and the controls drawn on its faces. Every animation (hover grow, press
 		     squash, beat thump, landing squash) is applied to this wrapper alone, so they cannot drift apart. -->
 		<div class="body">
@@ -1116,7 +1105,7 @@
 				aria-label="Jukebox size"
 				aria-orientation="vertical"
 				aria-valuemin={Math.round(ZOOM_MIN * 100)}
-				aria-valuemax="100"
+				aria-valuemax={ZOOM_MAX * 100}
 				aria-valuenow={Math.round(zoom * 100)}
 				onpointerenter={() => interactive(true)}
 				onpointerleave={() => {
@@ -1170,7 +1159,8 @@
 			<div
 				class="menu"
 				class:custom={editing}
-				style:height={menuHeight + "px"}
+				style:height={(editing ? 480 : 332) + "px"}
+				style:transform={`translateX(-50%) scale(${place.uiScale ?? 1})`}
 				style:translate={panel.x + "px " + panel.y + "px"}
 				role="dialog"
 				aria-label={editing ? "Appearance" : "Settings"}
@@ -1296,6 +1286,15 @@
 					{/each}
 				</div>
 				<div class="clickLevel">
+					<label for="box-size">Jukebox size</label>
+					<output>{Math.round(zoom * 100)}%</output>
+					<input id="box-size" type="range" min={ZOOM_MIN * 100} max={ZOOM_MAX * 100} step="5"
+						value={Math.round(zoom * 100)}
+						oninput={(e) => setZoom(e.currentTarget.valueAsNumber / 100)}
+						onchange={(e) => setZoom(e.currentTarget.valueAsNumber / 100, true)} />
+					<button type="button" class="mc-btn" onclick={() => setZoom(1, true)}>Reset</button>
+				</div>
+				<div class="clickLevel">
 					<label for="click-volume">Click volume</label>
 					<output>{clickVolume}%</output>
 					<input id="click-volume" type="range" min="0" max="100" value={clickVolume}
@@ -1314,6 +1313,7 @@
 </div>
 
 <style>
+	.stage.starting { visibility: hidden; }
 	.stage {
 		position: relative;
 		width: 1160px;
@@ -1328,19 +1328,19 @@
 		padding-bottom: 464px;
 		/* Everything is sized from --k, the block's scale against portfolioSite's 104px jukebox, so
 		   the notes keep that project's proportions (18x24px, rising 64px, drifting 30px at 104px). */
-		--k: calc(1.923 * var(--zoom, 1)); /* --zoom is the user's size, 0.45..1; 1 is the default and largest */
+		--k: calc(1.923 * var(--zoom, 1)); /* --zoom is the user's size, 0.45..3; 1 is the default */
 		--size: calc(104px * var(--k));
 	}
 
 	/* ── The floating line of text, game-style: white with a hard dark drop shadow, no box ── */
 	.line {
 		margin: 0;
-		max-width: 300px;
+		max-width: calc(300px * var(--reading, 1));
 		min-height: 2.4em;
-		/* The rig reserves 56px of empty space above the box for the disc's flight, plus the 10px gap,
-		   so the text used to float ~66px over the lid. Pull it down into that space: it now sits about
-		   16px above the box. (It only overlaps the disc if you hover mid-song-change.) */
-		margin-bottom: -50px;
+		position: absolute;
+		left: 50%;
+		width: max-content;
+		z-index: 4;
 		display: flex;
 		align-items: flex-end;
 		justify-content: center;
@@ -1357,7 +1357,7 @@
 		/* Slid back onto the screen near its left/right edges (see `lineShift`). The separate `translate`
 		   property composes with the fade's `transform`, and is deliberately not transitioned so the text
 		   stays inside the screen while the box is being dragged. */
-		translate: var(--linex, 0px) 0;
+		translate: calc(-50% + var(--linex, 0px)) 0;
 		transition:
 			opacity 0.2s steps(4),
 			transform 0.2s steps(4);
@@ -1368,18 +1368,6 @@
 	.line--show {
 		opacity: 1;
 		transform: none;
-	}
-
-	/* When the box is up top the text would leave the screen, so it drops below the box instead
-	   (see `lineBelow`): taken out of flow into the shadow space under the box. It must NOT stay in
-	   flow: as the last flex item it pushed the whole rig (and the box) upward, which moved the box
-	   from under the pointer and flickered the tooltip in and out. */
-	.line--below {
-		position: absolute;
-		left: 50%;
-		bottom: 4px;
-		margin-bottom: 0;
-		translate: calc(-50% + var(--linex, 0px)) 0;
 	}
 
 	.line--flash {
@@ -1418,7 +1406,7 @@
 		   still show around it. Monocraft is wide, so the longer labels wrap onto a second line. */
 		width: 168px;
 		padding: 28px 10px 10px;
-		transform: translateX(-50%);
+		transform-origin: center top;
 		display: grid;
 		gap: 8px;
 		background: #c6c6c6;
@@ -1503,7 +1491,6 @@
 	}
 	.petIcon { position:relative; }
 	.line.hideForMenu { visibility:hidden; }
-	.line.aboveBird { margin-bottom:calc(-50px + var(--size) * 0.26); position:relative; z-index:3; }
 	.petChoices .mc-btn { font-size:10px; display:flex; align-items:center; justify-content:center; padding:2px 0; }
 	.petChoices button[aria-pressed=true] { background:#426242; outline:2px solid #fff; }
 	.petIcon { width:28px; }
@@ -1645,6 +1632,7 @@
 	/* The game's item tooltip, as on the portfolio's discs: near-black violet panel, a violet rim, and a
 	   darker violet lower edge. The portfolio's 1px/2px rim is doubled to match this larger block. */
 	.tip {
+		zoom: var(--reading, 1);
 		display: inline-block;
 		max-width: 300px;
 		padding: 8px 12px;
@@ -1698,8 +1686,7 @@
 	}
 
 	/* The cube and the controls drawn on its faces are ONE object. Every animation targets this wrapper
-	   and nothing inside it, so the controls cannot drift from the box. Hover and press use the separate
-	   `scale` property; the beat and landing use `transform`, so the two compose instead of fighting. */
+	   and nothing inside it, so the controls cannot drift from the box. Pressing must not shift the grab point. */
 	.body {
 		position: absolute;
 		left: 0;
@@ -1707,7 +1694,6 @@
 		width: var(--size);
 		height: var(--size);
 		transform-origin: 50% 100%;
-		transition: scale 0.12s steps(3);
 	}
 
 	.block {
@@ -1720,17 +1706,12 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 
-	/* Hovering the box, a button or the slider all count as hovering the one object. */
-	.rig:has(.block:hover, .pad:hover, .vol:hover) .body {
-		scale: 1.02;
-	}
+    .stage--playing .rig:has(.block:active) .body,
+    .stage--playing .rig.rig--drag .body {
+        animation-play-state: paused;
+    }
 
-	.rig:has(.block:active) .body,
-	.rig--drag .body {
-		scale: 0.98;
-	}
-
-	.block--drag {
+    .block--drag {
 		cursor: grabbing;
 	}
 

@@ -6,6 +6,7 @@
 //! without blocking whatever is underneath it.
 
 mod log;
+mod drag_trace;
 mod click;
 mod spotify;
 mod state;
@@ -25,12 +26,14 @@ use tauri_plugin_autostart::ManagerExt as _;
 const WIDTH: f64 = 1160.0;
 const LEGACY_WIDTH: f64 = 560.0;
 // The window is mostly empty space around the box: room above for the disc's flight and the song tooltip, and
-// BOTTOM_PAD below for the shadow. The box (BOX_MAX px square) is centred, BOTTOM_PAD up from the bottom.
+// BOTTOM_PAD below for the shadow. The box (BOX_BASE px square) is centred, BOTTOM_PAD up from the bottom.
 // BOTTOM_PAD must match `.stage { padding-bottom }` in src/App.svelte.
-const BOX_MAX: f64 = 200.0; // the box at full size: the default, and the largest it can be
+const BOX_BASE: f64 = 200.0; // width at 100%
+const BOX_MAX_SCALE: f64 = 3.0;
 const BOX_MIN_SCALE: f64 = 0.45; // the smallest the user can shrink it to
 const BOTTOM_PAD: f64 = 464.0;
 const HEIGHT: f64 = 964.0;
+const TASKBAR_GAP: f64 = 8.0;
 const MARGIN: f64 = 16.0;
 const INTRO_SECS: u64 = 8;
 
@@ -44,11 +47,12 @@ struct Prefs {
     open_at_login: bool,
     click_sounds: bool,
     box_scale: f64,
+    monitor_scales: std::collections::BTreeMap<String,f64>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { show_without_spotify: false, on_top: true, open_at_login: false, click_sounds: true, box_scale: 1.0 }
+        Self { show_without_spotify: false, on_top: true, open_at_login: false, click_sounds: true, box_scale: 1.0, monitor_scales: Default::default() }
     }
 }
 
@@ -63,7 +67,9 @@ struct Area {
 
 #[derive(Default)]
 struct Core {
+    layout_ready: bool,
     prefs: Prefs,
+    active_monitor: Option<String>,
     last: Option<SpotifyState>,
 
     /// True for a few seconds after a manual launch, so the jukebox shows even before Spotify is open.
@@ -72,6 +78,7 @@ struct Core {
     /// The user pressed the lid's minimize button: stay hidden until the tray icon is clicked.
     minimized: bool,
     drag_from: Option<(f64, f64)>,
+    motion: Option<DragMotion>,
     /// Bumped at every drag start, so a drag loop that is still winding down knows it is no longer the current one.
     drag_gen: u64,
 }
@@ -183,7 +190,7 @@ fn hover_when_inactive(w: &WebviewWindow) {
 // ───────────────────────────── geometry ─────────────────────────────
 
 fn box_px(scale: f64) -> f64 {
-    (BOX_MAX * scale).round()
+    (BOX_BASE * scale).round()
 }
 fn box_left(scale: f64) -> f64 {
     (WIDTH - box_px(scale)) / 2.0 // the box's left edge, from the window's left
@@ -202,28 +209,31 @@ fn clamp_box(x: f64, y: f64, a: Area, scale: f64) -> (f64, f64) {
     let top_pad = (bp * 0.06).ceil() + 4.0;
     (
         x.clamp(a.x - bl, (a.x + a.w - bl - bp).max(a.x - bl)),
-        y.clamp(a.y - bt + top_pad, (a.y + a.h - bt - bp).max(a.y - bt + top_pad)),
+        y.clamp(a.y - bt + top_pad, (a.y + a.h - bt - bp - TASKBAR_GAP).max(a.y - bt + top_pad)),
     )
 }
 
-/// One rect around every display's work area. While dragging, the box is clamped to this instead of
-/// to the display under the pointer: switching the clamp from one display to the next mid-drag pinned
-/// the box at the seam until the pointer was a whole box past it, so crossing monitors felt stuck and
-/// then jumped. The union keeps the motion continuous; with one monitor it is just its work area.
-fn union_area(all: &[Area]) -> Option<Area> {
-    let mut u: Option<Area> = None;
-    for b in all {
-        u = Some(match u {
-            None => *b,
-            Some(p) => Area {
-                x: p.x.min(b.x),
-                y: p.y.min(b.y),
-                w: (p.x + p.w).max(b.x + b.w) - p.x.min(b.x),
-                h: (p.y + p.h).max(b.y + b.h) - p.y.min(b.y),
-            },
-        });
+/// Keep the base inside the pointer monitor's work area throughout a drag.
+/// Horizontal seams stay open only where the full box clears both taskbars.
+fn drag_position(x:f64, y:f64, active:Area, areas:&[Area], scale:f64, f:f64) -> (f64,f64) {
+    // Only open a vertical seam if the work areas touch (no taskbar
+    // between them) and the complete footprint fits on both sides.
+    let edge=x+box_left(scale)*f;
+    let end=edge+box_px(scale)*f;
+    let mut active=active;
+    if edge>=active.x && end<=active.x+active.w {
+        for a in areas {
+            if edge>=a.x && end<=a.x+a.w {
+                if a.y+a.h==active.y { active.y=a.y; active.h+=a.h; }
+                else if active.y+active.h==a.y { active.h+=a.h; }
+            }
+        }
     }
-    u
+    let (_,safe_y) = constrain(x,y,active,scale,f);
+    let base = safe_y + (HEIGHT-BOTTOM_PAD)*f;
+    let top = base - box_px(scale)*f;
+    let (left,right) = horizontal_room(active,areas,top,base+TASKBAR_GAP*f);
+    constrain(x,safe_y,Area{x:left,w:right-left,..active},scale,f)
 }
 
 #[cfg(test)]
@@ -242,6 +252,26 @@ mod tests {
             let need = (box_px(scale) * 0.06).ceil() + 4.0;
             let top = y + box_top(scale);
             assert!(top + 1e-9 >= need, "scale {scale}: box top {top}, need {need}");
+        }
+    }
+
+    #[test]
+    fn large_sizes_persist_and_clear_the_taskbar() {
+        assert_eq!(clamp_box_scale(0.),0.45);
+        assert_eq!(clamp_box_scale(f64::NAN),1.);
+        assert_eq!(box_px(clamp_box_scale(4.)),600.);
+        for scale in [1.,1.5,2.,2.5,3.] {
+            let prefs=Prefs{box_scale:scale,..Prefs::default()};
+            let saved=serde_json::to_string(&prefs).unwrap();
+            let restored:Prefs=serde_json::from_str(&saved).unwrap();
+            assert_eq!(clamp_box_scale(restored.box_scale),scale);
+            for a in [Area{x:0.,y:0.,w:2560.,h:1392.},Area{x:2560.,y:0.,w:2880.,h:1704.}] {
+                for (x,y) in [(-9999.,-9999.),(9999.,9999.)] {
+                    let (x,y)=constrain(x,y,a,scale,1.);
+                    assert!(x+box_left(scale)>=a.x && x+box_left(scale)+box_px(scale)<=a.x+a.w);
+                    assert!(y+box_top(scale)>=a.y && y+HEIGHT-BOTTOM_PAD<=a.y+a.h-TASKBAR_GAP);
+                }
+            }
         }
     }
 
@@ -280,17 +310,50 @@ mod tests {
         for f in [1.,1.5,2.] {
             let (x,y)=constrain(300.,1500.,a,1.,f);
             let (cx,cy)=box_center(x,y,1.,f);
-            assert_eq!((cx,cy),(-100.*f,1000.-100.*f));
+            assert_eq!((cx,cy),(-100.*f,1000.-(100.+TASKBAR_GAP)*f));
         }
     }
 
     #[test]
-    fn union_spans_monitors() {
-        let a = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
-        let b = Area { x: 1920.0, y: 0.0, w: 1920.0, h: 1080.0 };
-        assert_eq!(union_area(&[a, b]), Some(Area { x: 0.0, y: 0.0, w: 3840.0, h: 1080.0 }));
-        assert_eq!(union_area(&[a]), Some(a));
-        assert_eq!(union_area(&[]), None);
+    fn vertical_drag_respects_taskbar_gaps() {
+        let top=Area{x:0.,y:-1080.,w:1920.,h:1080.};
+        let bottom=Area{x:0.,y:0.,w:1920.,h:1040.};
+        for cy in -150..=150 {
+            let a=if cy<0 {top} else {bottom};
+            let (x,y)=origin_for_grab((900.,cy as f64),(580.,410.),1.);
+            assert_eq!(drag_position(x,y,a,&[top,bottom],1.,1.),(x,y));
+        }
+        let blocked=Area{h:1040.,..top};
+        let (_,y)=drag_position(320.,-410.,blocked,&[blocked,bottom],1.,1.);
+        assert!(y+500.<=-40.-TASKBAR_GAP);
+    }
+
+    #[test]
+    fn shorter_monitor_stops_at_its_own_taskbar() {
+        let tall=Area{x:0.,y:0.,w:2560.,h:1392.};
+        let short=Area{x:2560.,y:0.,w:1440.,h:852.};
+        for f in [1.,1.25,1.5,1.75,2.] {
+            for scale in [0.45,0.73,1.] {
+                for active in [tall,short] {
+                    let limit=active.h-TASKBAR_GAP*f;
+                    for py in [active.h-1.,active.h+47.,3000.] {
+                        let (x,y)=origin_for_grab((active.x+600.,py),(580.,500.-box_px(scale)+10.),f);
+                        let p=drag_position(x,y,active,&[tall,short],scale,f);
+                        assert_eq!(p.1+500.*f,limit);
+                        assert_eq!(p,constrain(x,y,active,scale,f));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lower_corner_cannot_enter_gap_beside_short_monitor() {
+        let left=Area{x:-2560.,y:0.,w:2560.,h:1392.};
+        let right=Area{x:0.,y:0.,w:1440.,h:852.};
+        let (x,y)=drag_position(-581.,800.,left,&[left,right],1.,1.);
+        assert_eq!(x+box_left(1.)+box_px(1.),0.);
+        assert_eq!(y+500.,1300.);
     }
 
     /// Sweeping the drag target across a monitor seam must move every step: no sticking, no jumping.
@@ -298,13 +361,14 @@ mod tests {
     fn drag_crosses_seam_without_sticking() {
         let a = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
         let b = Area { x: 1920.0, y: 0.0, w: 1920.0, h: 1080.0 };
-        let u = union_area(&[a, b]).unwrap();
+
         let mut last: Option<f64> = None;
         let mut x = 1500.0;
         while x < 2300.0 {
-            let (cx, _) = clamp_box(x, 300.0, u, 1.0);
+            let active=if x+580. < 1920. {a} else {b};
+            let (cx, _) = drag_position(x, 300.0, active, &[a,b], 1.0, 1.0);
             if let Some(p) = last {
-                assert!(cx >= p, "stuck at the seam near x={x}");
+                assert!(cx > p, "stuck at the seam near x={x}");
                 assert!(cx - p <= 10.0 + 1e-9, "jumped at the seam near x={x}");
             }
             last = Some(cx);
@@ -319,8 +383,36 @@ fn desktop_factor(dpi: f64) -> f64 {
     if cfg!(windows) { dpi } else { 1.0 }
 }
 
+// WebView2 selects the largest intersecting monitor independently of Tao.
+// Use the same scale for CSS pixels, hit testing and native geometry.
+#[cfg(windows)]
+static RENDER_SCALE: Mutex<Option<f64>> = Mutex::new(None);
+
 fn window_factor(w: &WebviewWindow) -> f64 {
+    #[cfg(windows)]
+    if let Some(f)=*RENDER_SCALE.lock().unwrap() {return f;}
     desktop_factor(w.scale_factor().unwrap_or(1.0))
+}
+
+#[cfg(windows)]
+fn set_render_scale(w:&WebviewWindow, factor:f64) {
+    use windows::core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    // Only the main webview owns this controller. Run on its UI thread
+    // before changing bounds, so expansion cannot select a different DPI.
+    if let Err(e)=w.with_webview(move |webview| {
+        let result=(|| -> windows::core::Result<()> {
+            let ctl=webview.controller().cast::<ICoreWebView2Controller3>()?;
+            // SAFETY: live controller in the owning STA; monitor scales are positive.
+            unsafe {
+                ctl.SetShouldDetectMonitorScaleChanges(false)?;
+                ctl.SetRasterizationScale(factor)?;
+            }
+            *RENDER_SCALE.lock().unwrap()=Some(factor);
+            Ok(())
+        })();
+        if let Err(e)=result {log!("could not lock renderer DPI: {e}");}
+    }) {log!("could not access renderer: {e}");}
 }
 
 fn local_area(a: Area, factor: f64) -> Area {
@@ -402,68 +494,111 @@ fn horizontal_room(current: Area, displays: &[Area], top: f64, base: f64) -> (f6
     (l,r)
 }
 
+// Use the same pet clearance while dragging and after drop. Screen bounds
+// are physical pixels on Windows, but layoutPets expects CSS pixels.
+fn pet_room(current:Area, displays:&[Area], cx:f64, base:f64, scale:f64, f:f64)->(f64,f64) {
+    let (l,r)=horizontal_room(current,displays,base-box_px(scale)*0.72*f,base);
+    ((cx-l)/f,(r-cx)/f)
+}
+
+#[test]
+fn moving_pets_see_outer_edges_but_can_cross_shared_screen_space() {
+    let left=Area{x:0.,y:0.,w:2560.,h:1440.};
+    let right=Area{x:2560.,y:0.,w:2880.,h:1800.};
+    let screens=[left,right];
+    for f in [1.,1.25,2.] {
+        assert_eq!(pet_room(left,&screens,100.*f,800.,1.,f).0,100.);
+        assert_eq!(pet_room(right,&screens,5440.-100.*f,800.,1.,f).1,100.);
+        for m in screens {
+            let (l,r)=pet_room(m,&screens,2560.,800.,1.,f);
+            assert!(l>500. && r>500.);
+        }
+        // The shorter left monitor provides no floor below its bottom.
+        assert_eq!(pet_room(right,&screens,2560.+100.*f,1650.,1.,f).0,100.);
+    }
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
 
-// Extra logical space around the normal rig while a desktop menu is open.
-// Keep saved positions and jukebox dragging in the original coordinate system.
+// Margins locate the logical stage within the fixed desktop WebView.
 static MARGINS: Mutex<[f64;4]> = Mutex::new([0.;4]);
 
-fn menu_margins(x:f64,y:f64,a:Area) -> [f64;4] {
-    [(x-a.x).max(0.), (y-a.y).max(0.),
-     (a.x+a.w-x-WIDTH).max(0.), (a.y+a.h-y-HEIGHT).max(0.)]
+#[cfg(any(windows,test))]
+fn desktop_view(displays: impl Iterator<Item=Area>) -> Option<Area> {
+    // Changing the HWND origin and the CSS offset in different frames
+    // produces a visible jump. Only display topology determines this rect.
+    displays.reduce(|a,b| {
+        let x=a.x.min(b.x);
+        let y=a.y.min(b.y);
+        Area{x,y,w:(a.x+a.w).max(b.x+b.w)-x,h:(a.y+a.h).max(b.y+b.h)-y}
+    })
 }
 
 #[test]
-fn expanded_menu_covers_work_area() {
-    let a = Area {x:-1920.,y:40.,w:1920.,h:1040.};
-    for x in [-2400.,-1500.,-650.] {
-        for y in [-340.,100.,500.] {
-            let [l,t,r,b] = menu_margins(x,y,a);
-            assert!(x-l<=a.x && y-t<=a.y && x+WIDTH+r>=a.x+a.w && y+HEIGHT+b>=a.y+a.h);
+fn click_and_release_preserve_recorded_desktop_coordinates() {
+    let left=Area{x:0.,y:0.,w:2560.,h:1440.};
+    let right=Area{x:2560.,y:0.,w:2880.,h:1800.};
+    let view=desktop_view([left,right].into_iter()).unwrap();
+    assert_eq!(view,Area{x:0.,y:0.,w:5440.,h:1800.});
+    for (x,y,gx,gy) in [(-3.,237.,594.,355.),(265.,210.,590.,369.),(3900.,680.,590.,369.)] {
+        let cursor=(x+gx,y+gy);
+        let start=rig_margins(x,y,view,1.);
+        let (tx,ty)=origin_for_grab(cursor,(gx,gy),1.);
+        let active=if cursor.0<2560. {left} else {right};
+        let (dx,dy)=drag_position(tx,ty,active,&[left,right],1.,1.);
+        let (ex,ey)=constrain(tx,ty,active,1.,1.);
+        assert_eq!(start,rig_margins(dx,dy,view,1.));
+        assert_eq!(start,rig_margins(ex,ey,view,1.));
+    }
+}
+
+#[test]
+fn captured_drag_round_trips_across_offset_screens() {
+    let left=Area{x:-2560.,y:-400.,w:2560.,h:1440.};
+    let right=Area{x:0.,y:0.,w:1920.,h:1080.};
+    let view=desktop_view([left,right].into_iter()).unwrap();
+    assert_eq!(view,desktop_view([right,left].into_iter()).unwrap());
+    for f in [1.,1.25,1.5,2.] {
+        for cx in (-600..=600).chain((-600..=600).rev()) {
+            let active=if cx<0 {left} else {right};
+            let (tx,ty)=origin_for_grab((cx as f64,500.),(563.,421.),f);
+            let (x,y)=drag_position(tx,ty,active,&[left,right],1.,f);
+            let [l,t,_,_]=rig_margins(x,y,view,f);
+            assert!((view.x+(l+563.)*f-cx as f64).abs()<=0.51);
+            assert!((view.y+(t+421.)*f-500.).abs()<=0.51);
         }
     }
 }
 
-#[tauri::command]
-fn menu_space(app:AppHandle, open:bool) {
-    if !cfg!(windows) { return; }
-    let Some(w) = window(&app) else {return};
-    let Some((x,y)) = win_pos(&w) else {return};
-    let f = window_factor(&w);
-    let margins = if open {
-        let scale = shared(&app).core.lock().unwrap().prefs.box_scale;
-        let (cx,cy) = box_center(x,y,scale,f);
-        let Some(m) = monitor_at(&app,cx,cy) else {return};
-        menu_margins(x/f,y/f,local_area(area_of(&m),f))
-    } else { [0.;4] };
-    if *MARGINS.lock().unwrap() == margins {return;}
-    // Update size and origin in one operation, without an intermediate frame.
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        extern "system" {
-            fn SetWindowPos(hwnd: *mut std::ffi::c_void, after: *mut std::ffi::c_void,
-                x:i32, y:i32, width:i32, height:i32, flags:u32) -> i32;
+#[cfg(any(windows,test))]
+fn rig_margins(x:f64,y:f64,a:Area,f:f64)->[f64;4] {
+    let l=(x-a.x)/f;
+    let t=(y-a.y)/f;
+    [l,t,a.w/f-WIDTH-l,a.h/f-HEIGHT-t]
+}
+
+#[test]
+fn menu_travel_preserves_the_rig_origin() {
+    for f in [1.,1.25,1.5,2.] {
+        for a in [Area{x:0.,y:0.,w:1920.,h:1080.},Area{x:-2560.,y:-400.,w:2560.,h:1440.}] {
+            let overlay=desktop_view([a].into_iter()).unwrap();
+            for (cx,base) in [(1406.,795.),(110.,240.),(a.w-110.,a.h-10.)] {
+                let x=a.x+cx-WIDTH*f/2.;
+                let y=a.y+base-(HEIGHT-BOTTOM_PAD)*f;
+                let [l,t,r,b]=rig_margins(x,y,overlay,f);
+                assert!((overlay.x+l*f-x).abs()<0.001 && (overlay.y+t*f-y).abs()<0.001);
+                assert!(x-l*f<=a.x && y-t*f<=a.y);
+                assert!(x+(WIDTH+r)*f>=a.x+a.w && y+(HEIGHT+b)*f>=a.y+a.h);
+            }
         }
-        let Ok(hwnd) = w.hwnd() else {return};
-        let [l,t,r,b] = margins;
-        const KEEP_Z_ORDER_AND_FOCUS:u32 = 0x0004 | 0x0010 | 0x0200;
-        // SAFETY: live main webview handle. SWP_NOZORDER ignores insert-after.
-        let ok = unsafe { SetWindowPos(hwnd.0, std::ptr::null_mut(),
-            (x-l*f).round() as i32, (y-t*f).round() as i32,
-            ((WIDTH+l+r)*f).round() as i32, ((HEIGHT+t+b)*f).round() as i32,
-            KEEP_Z_ORDER_AND_FOCUS) };
-        if ok == 0 {return;}
-        *MARGINS.lock().unwrap() = margins;
     }
-    send_place(&app);
 }
 
 fn win_pos(w: &WebviewWindow) -> Option<(f64, f64)> {
     let s = if cfg!(windows) { 1.0 } else { w.scale_factor().ok()? };
-    let p = w.outer_position().ok()?.to_logical::<f64>(s);
+    let p = w.inner_position().ok()?.to_logical::<f64>(s);
     let [l,t,_,_] = *MARGINS.lock().unwrap();
     let f = window_factor(w);
     Some(((p.x+l*f).round(), (p.y+t*f).round()))
@@ -486,18 +621,40 @@ fn desktop_cursor(app: &AppHandle, w: &WebviewWindow) -> Option<(f64, f64)> {
 }
 
 fn set_win_pos(w: &WebviewWindow, x: f64, y: f64) {
-    let [l,t,_,_] = *MARGINS.lock().unwrap();
-    let f = window_factor(w);
-    let (x,y) = (x-l*f,y-t*f);
+
     #[cfg(windows)]
-    let _ = w.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    {
+        static BOUNDS: Mutex<Option<Area>> = Mutex::new(None);
+        let app=w.app_handle();
+        let Some(target)=desktop_view(monitors(app).0.iter().map(bounds_of)) else {return};
+        let f=desktop_factor(monitors(app).1);
+        let current=*RENDER_SCALE.lock().unwrap();
+        if current!=Some(f) {set_render_scale(w,f);}
+        if *BOUNDS.lock().unwrap() != Some(target) {
+            #[link(name = "user32")]
+            extern "system" {
+                fn SetWindowPos(hwnd: *mut std::ffi::c_void, after: *mut std::ffi::c_void,
+                    x:i32, y:i32, width:i32, height:i32, flags:u32) -> i32;
+            }
+            let Ok(hwnd) = w.hwnd() else {return};
+            const KEEP_Z_ORDER_AND_FOCUS:u32 = 0x0004 | 0x0010 | 0x0200;
+            // SAFETY: live main webview handle. SWP_NOZORDER ignores insert-after.
+            let ok = unsafe { SetWindowPos(hwnd.0, std::ptr::null_mut(),
+                target.x as i32,target.y as i32,target.w as i32,target.h as i32,
+                KEEP_Z_ORDER_AND_FOCUS) };
+            if ok == 0 {return;}
+            *BOUNDS.lock().unwrap() = Some(target);
+        }
+        let actual=w.inner_position().map(|p| Area{x:p.x as f64,y:p.y as f64,..target}).unwrap_or(target);
+        *MARGINS.lock().unwrap() = rig_margins(x,y,actual,window_factor(w));
+    }
     #[cfg(not(windows))]
     let _ = w.set_position(tauri::LogicalPosition::new(x.round(), y.round()));
 }
 
-fn clamp01(v: f64) -> f64 {
+fn clamp_box_scale(v: f64) -> f64 {
     if v.is_finite() {
-        v.clamp(BOX_MIN_SCALE, 1.0)
+        v.clamp(BOX_MIN_SCALE, BOX_MAX_SCALE)
     } else {
         1.0
     }
@@ -512,9 +669,171 @@ fn prefs_file(s: &Shared) -> PathBuf {
     s.data_dir.join("prefs.json")
 }
 
+// A Windows display number can change after rearranging the desktop.
+// Prefer the monitor device interface; query only at startup or on drop.
+fn monitor_key(m:&Monitor)->String {
+    let name=m.name().cloned().unwrap_or_default();
+    #[cfg(windows)]
+    if !name.is_empty() {
+        use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW,DISPLAY_DEVICEW};
+        let display:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();
+        let mut device=DISPLAY_DEVICEW{cb:std::mem::size_of::<DISPLAY_DEVICEW>() as u32,..Default::default()};
+        // SAFETY: terminated UTF-16 adapter name and a correctly sized output buffer.
+        if unsafe {EnumDisplayDevicesW(windows::core::PCWSTR(display.as_ptr()),0,&mut device,1)}.as_bool() {
+            let end=device.DeviceID.iter().position(|v|*v==0).unwrap_or(device.DeviceID.len());
+            if end>0 {return String::from_utf16_lossy(&device.DeviceID[..end]);}
+        }
+    }
+    if name.is_empty() {format!("display@{},{}",m.position().x,m.position().y)} else {name}
+}
+
+impl Core {
+    fn activate_monitor(&mut self,key:String)->f64 {
+        let prefs=&mut self.prefs;
+        let scale=*prefs.monitor_scales.entry(key.clone()).or_insert(prefs.box_scale);
+        prefs.box_scale=clamp_box_scale(scale);
+        self.active_monitor=Some(key);
+        prefs.box_scale
+    }
+
+    fn commit_size(&mut self) {
+        if let Some(key)=&self.active_monitor {
+            self.prefs.monitor_scales.insert(key.clone(),self.prefs.box_scale);
+        }
+    }
+}
+
+fn select_monitor(app:&AppHandle,m:&Monitor)->f64 {
+    let key=monitor_key(m);
+    let state=shared(app);
+    let mut c=state.core.lock().unwrap();
+    c.activate_monitor(key)
+}
+
+// Temporary animation state never enters the per-monitor preferences.
+#[derive(Clone,Copy)]
+struct DragMotion {
+    initial:f64, from:f64, target:f64, shown:f64, since:Instant,
+    landing:Option<Landing>,
+}
+
+#[derive(Clone,Copy)]
+struct Landing {
+    from:(f64,f64), to:(f64,f64), start:Instant, duration:f64, scale:f64,
+}
+
+fn ease(t:f64)->f64 {
+    let t=t.clamp(0.,1.);
+    t*t*(3.-2.*t)
+}
+
+impl DragMotion {
+    const SECONDS:f64=0.300;
+    fn new(initial:f64,now:Instant)->Self {
+        Self{initial,from:initial,target:initial,shown:initial,since:now,landing:None}
+    }
+    fn step(&mut self,target:f64,now:Instant)->f64 {
+        if self.target!=target {
+            self.from=self.shown;
+            self.target=target;
+            self.since=now;
+        }
+        let t=ease(now.duration_since(self.since).as_secs_f64()/Self::SECONDS);
+        self.shown=self.from+(target-self.from)*t;
+        self.shown
+    }
+    fn release(&mut self,from:(f64,f64),to:(f64,f64),target:f64,now:Instant) {
+        let remaining=if self.target==target {
+            Self::SECONDS-now.duration_since(self.since).as_secs_f64()
+        } else {Self::SECONDS};
+        let duration=if (self.shown-target).abs()<0.0001 {0.12} else {remaining.max(0.08)};
+        self.landing=Some(Landing{from,to,start:now,duration,scale:self.shown});
+        self.target=target;
+    }
+    fn settle(&mut self,now:Instant)->((f64,f64),bool) {
+        let p=self.landing.unwrap();
+        let t=ease(now.duration_since(p.start).as_secs_f64()/p.duration);
+        self.shown=p.scale+(self.target-p.scale)*t;
+        let lerp=|a:f64,b:f64|a+(b-a)*t;
+        ((lerp(p.from.0,p.to.0),lerp(p.from.1,p.to.1)),t>=1.)
+    }
+}
+
+#[test]
+fn cross_reverse_and_release_without_snapping() {
+    let now=Instant::now();
+    let at=|ms|now+Duration::from_millis(ms);
+    let mut m=DragMotion::new(1.22,now);
+    assert_eq!(m.step(2.01,now),1.22);
+    let mid=m.step(2.01,at(150));
+    assert!((mid-1.615).abs()<1e-8);
+    assert_eq!(m.step(1.22,at(151)),mid);
+    let smaller=m.step(1.22,at(200));
+    assert!(smaller<mid && smaller>1.22);
+    m.release((50.,100.),(100.,170.),1.22,at(200));
+    assert_eq!(m.settle(at(200)),((50.,100.),false));
+    assert_eq!(m.shown,smaller);
+    assert!(!m.settle(at(300)).1);
+    assert!(m.shown<smaller && m.shown>1.22);
+    assert_eq!(m.settle(at(500)),((100.,170.),true));
+    assert_eq!(m.shown,1.22);
+}
+
+#[test]
+fn transition_tracks_the_grab_for_every_frame() {
+    let now=Instant::now();
+    let mut m=DragMotion::new(1.22,now);
+    for ms in 0..=300 {
+        let scale=m.step(2.01,now+Duration::from_millis(ms));
+        if ms==220 { assert!(scale<2.01); }
+        let g=resized_grab((603.,332.),m.initial,scale);
+        let cursor=(2560.+ms as f64,730.);
+        let (x,y)=origin_for_grab(cursor,g,1.);
+        assert!((x+g.0-cursor.0).abs()<=0.5 && (y+g.1-cursor.1).abs()<=0.5);
+    }
+    assert_eq!(m.shown,2.01);
+}
+
+fn resized_grab(grab:(f64,f64),old:f64,new:f64)->(f64,f64) {
+    let ratio=box_px(new)/box_px(old);
+    let (cx,base)=(WIDTH*0.5,HEIGHT-BOTTOM_PAD);
+    (cx+(grab.0-cx)*ratio,base+(grab.1-base)*ratio)
+}
+
+#[test]
+fn independent_sizes_survive_migration_switches_and_restart() {
+    let prefs:Prefs=serde_json::from_str(r#"{"boxScale":1.22}"#).unwrap();
+    let mut c=Core{prefs,..Core::default()};
+    for key in ["main","small"] {c.activate_monitor(key.into());}
+    assert_eq!(c.activate_monitor("main".into()),1.22);
+    c.prefs.box_scale=1.4;
+    c.commit_size();
+    assert_eq!(c.activate_monitor("small".into()),1.22);
+    c.prefs.box_scale=2.5;
+    c.commit_size();
+    let prefs=serde_json::from_str(&serde_json::to_string(&c.prefs).unwrap()).unwrap();
+    let mut c=Core{prefs,..Core::default()};
+    assert_eq!(c.activate_monitor("main".into()),1.4);
+    assert_eq!(c.activate_monitor("small".into()),2.5);
+    c.prefs.box_scale=1.;
+    c.commit_size();
+    assert_eq!(c.activate_monitor("main".into()),1.4);
+    assert_eq!(c.activate_monitor("small".into()),1.);
+}
+
+#[test]
+fn resize_on_drop_preserves_fractional_grab() {
+    for (old,new) in [(1.,3.),(2.5,0.45),(1.22,2.)] {
+        let p=(WIDTH/2.+box_px(old)*0.2,HEIGHT-BOTTOM_PAD-box_px(old)*0.7);
+        let q=resized_grab(p,old,new);
+        assert!(((q.0-WIDTH/2.)/box_px(new)-0.2).abs()<1e-8);
+        assert!(((HEIGHT-BOTTOM_PAD-q.1)/box_px(new)-0.7).abs()<1e-8);
+    }
+}
+
 fn load_prefs(s: &Shared) -> Prefs {
     let mut p: Prefs = std::fs::read_to_string(prefs_file(s)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    p.box_scale = clamp01(p.box_scale);
+    p.box_scale = clamp_box_scale(p.box_scale);
     p
 }
 
@@ -524,7 +843,7 @@ fn save_prefs(s: &Shared, p: &Prefs) {
     }
 }
 
-fn saved_position(app: &AppHandle, s: &Shared, scale: f64) -> Option<(f64, f64)> {
+fn saved_position(app: &AppHandle, s: &Shared) -> Option<(f64, f64)> {
     #[derive(Deserialize)]
     struct P {
         x: f64,
@@ -537,26 +856,29 @@ fn saved_position(app: &AppHandle, s: &Shared, scale: f64) -> Option<(f64, f64)>
         base_y: Option<f64>,
     }
     let p: P = serde_json::from_str(&std::fs::read_to_string(pos_file(s)).ok()?).ok()?;
-    let all = monitors(app).0;
+    let (all,primary_scale) = monitors(app);
+    let f=desktop_factor(primary_scale);
     for m in &all {
-        let f = desktop_factor(m.scale_factor());
         // New files store the centre of the base, which survives DPI and size changes.
         // For legacy files test each monitor's original logical coordinate space.
         let (x, y) = match (p.base_x, p.base_y) {
             (Some(bx), Some(by)) => (bx - WIDTH*0.5*f, by - (HEIGHT-BOTTOM_PAD)*f),
             _ => ((p.x + (p.window_width.unwrap_or(LEGACY_WIDTH) - WIDTH)*0.5)*f, p.y*f),
         };
-        let (cx,cy) = box_center(x,y,scale,f);
-        if distance_squared(bounds_of(m),cx,cy) < 1.0 {
-            return Some(constrain(x,y,area_of(m),scale,f));
+        let base=(x+WIDTH*0.5*f,y+(HEIGHT-BOTTOM_PAD)*f);
+        if distance_squared(bounds_of(m),base.0,base.1) < 1.0 {
+            let scale=select_monitor(app,m);
+            let (x,y)=constrain(x,y,area_of(m),scale,f);
+            return Some((x,y));
         }
     }
     None
 }
 
-fn default_position(app: &AppHandle, scale: f64) -> (f64, f64) {
+fn default_position(app: &AppHandle) -> (f64, f64) {
     let primary = app.primary_monitor().ok().flatten();
-    let f = primary.as_ref().map(|m| desktop_factor(m.scale_factor())).unwrap_or(1.0);
+    let scale=primary.as_ref().map(|m|select_monitor(app,m)).unwrap_or(1.);
+    let f = primary.as_ref().map(|m|desktop_factor(m.scale_factor())).unwrap_or(1.0);
     let a = primary.as_ref().map(area_of).unwrap_or(Area { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 });
     // Bottom right: the box MARGIN px in from the work area's right and bottom edges.
     (
@@ -645,6 +967,10 @@ fn set_login(app: &AppHandle, on: bool) {
 }
 
 impl Core {
+    fn can_show(&self) -> bool {
+        self.layout_ready && self.wants_window()
+    }
+
     fn wants_window(&self) -> bool {
         !self.minimized && (self.prefs.show_without_spotify || self.intro || self.last.as_ref().is_some_and(|s| s.running))
     }
@@ -663,6 +989,19 @@ impl Core {
             self.intro = false;
         }
     }
+}
+
+#[test]
+fn startup_waits_for_saved_layout_even_with_spotify_running() {
+    let mut c = Core::default();
+    c.restore();
+    c.last = Some(SpotifyState { running: true, ..SpotifyState::off() });
+    assert!(!c.can_show());
+    c.layout_ready = true;
+    assert!(c.can_show());
+    c.minimized = true;
+    assert!(!c.can_show());
+    assert!(!Core { layout_ready: true, ..Core::default() }.can_show());
 }
 
 #[test]
@@ -700,7 +1039,7 @@ fn update_visibility(app: &AppHandle) {
     let want = {
         let s = shared(app);
         let c = s.core.lock().unwrap();
-        c.wants_window()
+        c.can_show()
     };
     let visible = w.is_visible().unwrap_or(false);
     if want && !visible {
@@ -737,6 +1076,19 @@ fn start_intro(app: &AppHandle) {
     });
 }
 
+// Compensate for the denser screen without changing the desktop renderer
+// scale, pointer coordinates, jukebox or companion size.
+fn reading_scale(display:f64, renderer:f64)->f64 {
+    if display>renderer {1.5} else {1.0}
+}
+
+#[test]
+fn only_the_denser_display_enlarges_panels() {
+    assert_eq!(reading_scale(1.,1.),1.);
+    assert_eq!(reading_scale(2.,1.),1.5);
+    assert_eq!(reading_scale(2.,2.),1.);
+}
+
 /// Tell the UI where the box is on its screen, as fractions (0..1) of that screen's width and height, so it can
 /// cast its shadow away from a sun fixed at the top centre of the screen.
 fn send_place(app: &AppHandle) {
@@ -750,7 +1102,7 @@ fn send_place(app: &AppHandle) {
     let displays: Vec<_> = monitors(app).0.iter().map(|m| bounds_of(m)).collect();
     let work = local_area(area_of(&m), f);
     let base = y + (HEIGHT - BOTTOM_PAD) * f;
-    let (l,r) = horizontal_room(bounds_of(&m), &displays, base - box_px(scale)*0.72*f, base);
+    let (left,right)=pet_room(bounds_of(&m),&displays,cx,base,scale,f);
     let (x,y) = (x/f,y/f);
     let _ = app.emit_to(
         "main",
@@ -760,8 +1112,9 @@ fn send_place(app: &AppHandle) {
             // and the screen's width.
             "cx": x + WIDTH / 2.0 - d.x,
             "dw": d.w,
-            "leftRoom": (cx-l)/f,
-            "rightRoom": (r-cx)/f,
+            "uiScale": reading_scale(desktop_factor(m.scale_factor()),f),
+            "leftRoom": left,
+            "rightRoom": right,
             "margins": *MARGINS.lock().unwrap(),
             "menuArea": [cx/f-work.x, base/f-work.y, work.w, work.h],
             "roomAboveBase": y + HEIGHT - BOTTOM_PAD - d.y,
@@ -806,16 +1159,22 @@ fn open_log_folder() {
 }
 
 fn reset_position(app: &AppHandle) {
-    shared(app).core.lock().unwrap().drag_gen += 1;
+    { let state=shared(app); let mut c=state.core.lock().unwrap(); c.drag_gen+=1; c.motion=None; c.drag_from=None; }
     let Some(w) = window(app) else { return };
-    let scale = shared(app).core.lock().unwrap().prefs.box_scale;
-    let (x, y) = default_position(app, scale);
+    let (x, y) = default_position(app);
+    tell_prefs(app);
     set_win_pos(&w, x, y);
     save_position(&shared(app), &w);
     send_place(app);
 }
 
 // ───────────────────────────── commands (the old preload bridge) ─────────────────────────────
+
+#[tauri::command]
+fn layout_ready(app: AppHandle) {
+    shared(&app).core.lock().unwrap().layout_ready = true;
+    update_visibility(&app);
+}
 
 #[tauri::command]
 fn ready(app: AppHandle) {
@@ -880,12 +1239,14 @@ fn set_click_sounds(app: AppHandle, on: bool) {
 #[tauri::command]
 fn set_size(app: AppHandle, scale: f64, fin: bool) {
     let Some(w) = window(&app) else { return };
-    let scale = clamp01(scale);
+    let scale = clamp_box_scale(scale);
     {
         let s = shared(&app);
         let mut c = s.core.lock().unwrap();
+        if c.drag_from.is_none() {c.motion=None;}
         c.prefs.box_scale = scale;
         if fin {
+            c.commit_size();
             save_prefs(&s, &c.prefs);
         }
     }
@@ -910,6 +1271,153 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+// DwmFlush can stall across adapters. Use a private timer only while dragging.
+// A delayed tick samples the newest pointer rather than replaying old moves.
+#[cfg(windows)]
+struct DragTimer(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl DragTimer {
+    fn new()->Self {
+        #[link(name="kernel32")]
+        extern "system" {
+            fn CreateWaitableTimerExW(attrs:*mut std::ffi::c_void,name:*const u16,flags:u32,access:u32)->*mut std::ffi::c_void;
+            fn SetWaitableTimer(timer:*mut std::ffi::c_void,due:*const i64,period:i32,
+                callback:*const std::ffi::c_void,arg:*mut std::ffi::c_void,resume:i32)->i32;
+        }
+        // SAFETY: unnamed auto-reset timer, no callback. This worker owns
+        // the handle. Request only TIMER_MODIFY_STATE and SYNCHRONIZE.
+        unsafe {
+            let h=CreateWaitableTimerExW(std::ptr::null_mut(),std::ptr::null(),2,0x00100002);
+            let timer=Self(h);
+            if !h.is_null() && SetWaitableTimer(h,&-60000i64,6,std::ptr::null(),std::ptr::null_mut(),0)!=0 {
+                return timer;
+            }
+            Self(std::ptr::null_mut())
+        }
+    }
+
+    fn tick(&self) {
+        #[link(name="kernel32")]
+        extern "system" {fn WaitForSingleObject(h:*mut std::ffi::c_void,timeout:u32)->u32;}
+        // SAFETY: live timer borrowed for the duration of this bounded wait.
+        if self.0.is_null() || unsafe {WaitForSingleObject(self.0,20)}==u32::MAX {
+            std::thread::sleep(Duration::from_millis(6));
+        }
+    }
+}
+#[cfg(windows)]
+impl Drop for DragTimer {
+    fn drop(&mut self){
+        #[link(name="kernel32")]
+        extern "system" {fn CloseHandle(h:*mut std::ffi::c_void)->i32;}
+        // SAFETY: sole owner, no outstanding waits or callbacks.
+        if !self.0.is_null(){unsafe {CloseHandle(self.0);}}
+    }
+}
+
+#[cfg(windows)]
+fn captured_frames(app:AppHandle,gen:u64,grab:(f64,f64)) {
+    let Some(w)=window(&app) else {return};
+    let displays=monitors(&app).0;
+    let keys:Vec<_>=displays.iter().map(monitor_key).collect();
+    let sizes:Arc<[f64]>={
+        let state=shared(&app);
+        let c=state.core.lock().unwrap();
+        keys.iter().map(|k|clamp_box_scale(*c.prefs.monitor_scales.get(k).unwrap_or(&c.prefs.box_scale))).collect()
+    };
+    let areas:Arc<[Area]>=displays.iter().map(area_of).collect();
+    let screens:Arc<[Area]>=displays.iter().map(bounds_of).collect();
+    let densities:Arc<[f64]>=displays.iter().map(|m|m.scale_factor()).collect();
+    let Some(view)=desktop_view(screens.iter().copied()) else {return};
+    drag_trace::start(&app,&w,gen,grab,&displays);
+    drag_trace::bounds(&w,"captured");
+    std::thread::spawn(move || {
+        let timer=DragTimer::new();
+        let mut last=None;
+        loop {
+            let before=Instant::now();
+            timer.tick();
+            let (done,wait)=std::sync::mpsc::sync_channel(1);
+            let handle=app.clone();
+            let w=w.clone();
+            let areas=areas.clone();
+            let screens=screens.clone();
+            let densities=densities.clone();
+            let sizes=sizes.clone();
+            if app.run_on_main_thread(move || {
+                let state=shared(&handle);
+                let mut motion={
+                    let c=state.core.lock().unwrap();
+                    if c.drag_gen!=gen {return;}
+                    let Some(motion)=c.motion else {return};
+                    motion
+                };
+                let f=window_factor(&w);
+                let now=Instant::now();
+                let (cursor,(x,y),finished)=if motion.landing.is_some() {
+                    let (point,done)=motion.settle(now);
+                    (None,point,done)
+                } else {
+                    let Some(cursor)=desktop_cursor(&handle,&w) else {let _=done.send(last);return};
+                    let i=screens.iter().position(|a|cursor.0>=a.x && cursor.0<a.x+a.w &&
+                        cursor.1>=a.y && cursor.1<a.y+a.h).unwrap_or_else(||{
+                        screens.iter().enumerate().min_by(|(_,a),(_,b)|
+                            distance_squared(**a,cursor.0,cursor.1).total_cmp(&distance_squared(**b,cursor.0,cursor.1))
+                        ).map(|(i,_)|i).unwrap_or(0)
+                    });
+                    let scale=motion.step(sizes[i],now);
+                    let g=resized_grab(grab,motion.initial,scale);
+                    let (tx,ty)=origin_for_grab(cursor,g,f);
+                    (Some(cursor),drag_position(tx,ty,areas[i],&areas,scale,f),false)
+                };
+                let scale=motion.shown;
+                {
+                    let mut c=state.core.lock().unwrap();
+                    if c.drag_gen!=gen || c.motion.is_none(){return;}
+                    c.motion=if finished {None} else {Some(motion)};
+                }
+                if finished {
+                    set_win_pos(&w,x,y);
+                    save_position(&state,&w);
+                    tell_prefs(&handle);
+                    send_place(&handle);
+                    return;
+                }
+                // The system can adjust the requested origin during a DPI change.
+                let actual=w.inner_position().map(|p| Area{x:p.x as f64,y:p.y as f64,..view}).unwrap_or(view);
+                let margins=rig_margins(x,y,actual,f);
+                let frame=(margins,scale);
+                if drag_trace::active() {
+                    drag_trace::record(serde_json::json!({"event":"frame","cursor":cursor,"target":[x,y],
+                        "origin":[actual.x,actual.y],"dpi":f,"margins":margins,"changed":last!=Some(frame),
+                        "renderScale":scale,"waitUs":before.elapsed().as_micros()}));
+                }
+                if last!=Some(frame) {
+                    *MARGINS.lock().unwrap()=margins;
+                    let (cx,cy)=box_center(x,y,scale,f);
+                    let index=screens.iter().position(|a|
+                        cx>=a.x && cx<a.x+a.w && cy>=a.y && cy<a.y+a.h
+                    );
+                    let i=index.unwrap_or(0);
+                    let screen=screens[i];
+                    let work=local_area(areas[i],f);
+                    let density=densities[i];
+                    let (left,right)=pet_room(screen,&screens,cx,y+(HEIGHT-BOTTOM_PAD)*f,scale,f);
+                    let _=handle.emit_to("main","jukebox:drag-frame",serde_json::json!({
+                        "dragScale":scale,"margins":margins,"leftRoom":left,"rightRoom":right,
+                        "uiScale":reading_scale(density,f),
+                        "menuArea":[cx/f-work.x,y/f+HEIGHT-BOTTOM_PAD-work.y,work.w,work.h]
+                    }));
+                }
+                let _=done.send(Some(frame));
+            }).is_err() {return;}
+            let Ok(frame)=wait.recv() else {return};
+            last=frame;
+        }
+    });
+}
+
 #[tauri::command]
 fn drag_start(app: AppHandle, gx: f64, gy: f64) {
     // The drag runs here, on its own steady timer, not on the page's mouse events: no IPC per step, and the window
@@ -919,10 +1427,18 @@ fn drag_start(app: AppHandle, gx: f64, gy: f64) {
     let gen = {
         let s = shared(&app);
         let mut c = s.core.lock().unwrap();
+        #[cfg(windows)]
+        {
+            let shown=c.motion.map(|m|m.shown).unwrap_or(c.prefs.box_scale);
+            c.motion=Some(DragMotion::new(shown,Instant::now()));
+        }
         c.drag_from = Some((gx, gy));
         c.drag_gen += 1;
         c.drag_gen
     };
+    #[cfg(windows)]
+    captured_frames(app,gen,(gx,gy));
+    #[cfg(not(windows))]
     tauri::async_runtime::spawn(async move {
         let mut last_set: Option<(f64, f64)> = None;
         // Keep at most one pending move so slow frames cannot build a backlog.
@@ -942,18 +1458,14 @@ fn drag_start(app: AppHandle, gx: f64, gy: f64) {
             if pending.load(std::sync::atomic::Ordering::Acquire) { continue; }
             let Some(w) = window(&app) else { return };
             let Some((cx, cy)) = desktop_cursor(&app, &w) else { continue };
-            // Clamp against the union of all work areas (see union_area): the box glides across
-            // monitor seams instead of sticking at each one.
+            let Some(m) = monitor_at(&app,cx,cy) else {continue};
             let f = window_factor(&w);
-            let (tx, ty) = origin_for_grab((cx,cy),(gx,gy),f);
+            let (tx,ty) = origin_for_grab((cx,cy),(gx,gy),f);
             let areas: Vec<Area> = monitors(&app).0.iter().map(area_of).collect();
-            let (x, y) = match union_area(&areas) {
-                Some(a) => constrain(tx, ty, a, scale, f),
-                None => (tx, ty),
-            };
+            let (x,y) = drag_position(tx,ty,area_of(&m),&areas,scale,f);
             if last_set != Some((x, y)) || win_pos(&w) != Some((x,y)) {
                 // A queued move must not overwrite a newer drag or the final drop.
-                let report = last_place.elapsed() >= Duration::from_millis(33);
+                let report = cfg!(windows) || last_place.elapsed() >= Duration::from_millis(33);
                 if report { last_place = Instant::now(); }
                 let handle = app.clone();
                 pending.store(true, std::sync::atomic::Ordering::Release);
@@ -985,41 +1497,48 @@ fn drag_move(_dx: f64, _dy: f64) {}
 
 #[tauri::command]
 fn drag_end(app: AppHandle) {
-    let (grab,scale,gen) = {
+    let (grab,scale) = {
         let s=shared(&app);
         let mut c=s.core.lock().unwrap();
-        (c.drag_from.take(), c.prefs.box_scale, c.drag_gen)
+        (c.drag_from.take(), c.motion.map(|m|m.initial).unwrap_or(c.prefs.box_scale))
     };
     let Some(grab)=grab else { return };
     let Some(w)=window(&app) else { return };
-    let Some(cursor)=desktop_cursor(&app,&w) else { return };
-    let Some(m)=monitor_at(&app,cursor.0,cursor.1) else { return };
-    let area=area_of(&m);
-    let settle = move |app:&AppHandle, w:&WebviewWindow| {
-        let f=window_factor(w);
-        let (x,y)=origin_for_grab(cursor,grab,f);
-        let (x,y)=constrain(x,y,area,scale,f);
-        set_win_pos(w,x,y);
-        save_position(&shared(app),w);
-        send_place(app);
-    };
-    #[cfg(windows)]
-    let drop_factor = window_factor(&w);
-    settle(&app,&w);
-    // Windows can deliver the destination DPI change after the pointer-up event.
-    #[cfg(windows)]
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let handle=app.clone();
-        let _=app.run_on_main_thread(move || {
-            let current={
-                let s=shared(&handle);
-                let c=s.core.lock().unwrap();
-                c.drag_gen==gen && c.prefs.box_scale==scale
-            };
-            if current && window_factor(&w) != drop_factor { settle(&handle,&w); }
-        });
+    let cursor=desktop_cursor(&app,&w).or_else(|| {
+        let (x,y)=win_pos(&w)?;
+        let f=window_factor(&w);
+        Some((x+grab.0*f,y+grab.1*f))
     });
+    let Some(cursor)=cursor else {return};
+    let Some(m)=monitor_at(&app,cursor.0,cursor.1) else {return};
+    let area=area_of(&m);
+    let f=window_factor(&w);
+    let previous=scale;
+    let scale=select_monitor(&app,&m);
+    let grab=resized_grab(grab,previous,scale);
+    let (x,y)=origin_for_grab(cursor,grab,f);
+    let (x,y)=constrain(x,y,area,scale,f);
+    drag_trace::record(serde_json::json!({"event":"release","cursor":cursor,"target":[x,y],"dpi":f}));
+    #[cfg(windows)]
+    if let Some(from)=win_pos(&w) {
+        let state=shared(&app);
+        let mut c=state.core.lock().unwrap();
+        if let Some(motion)=c.motion.as_mut() {
+            if (motion.shown-scale).abs()>0.0001 || (from.0-x).abs()>3. || (from.1-y).abs()>3. {
+                motion.release(from,(x,y),scale,Instant::now());
+                drop(c);
+                drag_trace::finish(&app);
+                return;
+            }
+        }
+        c.motion=None;
+    }
+    set_win_pos(&w,x,y);
+    drag_trace::bounds(&w,"settled");
+    drag_trace::finish(&app);
+    tell_prefs(&app);
+    save_position(&shared(&app),&w);
+    send_place(&app);
 }
 
 // ───────────────────────────── cursor feed ─────────────────────────────
@@ -1031,11 +1550,12 @@ fn drag_end(app: AppHandle) {
 fn start_cursor_feed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut last: Option<(i64, i64)> = None;
+        let mut last: Option<(i64, i64, i64, i64)> = None;
         let mut was_inside = false;
         loop {
             tokio::time::sleep(Duration::from_millis(16)).await;
             let Some(w) = window(&app) else { continue };
+            if shared(&app).core.lock().unwrap().drag_from.is_some() { last=None; continue; }
             if !w.is_visible().unwrap_or(false) {
                 last = None;
                 continue;
@@ -1049,7 +1569,7 @@ fn start_cursor_feed(app: &AppHandle) {
             if !inside && !was_inside {
                 continue;
             }
-            let key = (x.round() as i64, y.round() as i64);
+            let key = (x.round() as i64, y.round() as i64, wx.round() as i64, wy.round() as i64);
             if inside && last == Some(key) {
                 continue;
             }
@@ -1073,11 +1593,13 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .invoke_handler(tauri::generate_handler![
             ready,
+            layout_ready,
             log_line,
+            drag_trace::trace_enabled,
+            drag_trace::trace_layout,
             control,
             set_volume,
             minimize,
-            menu_space,
             set_interactive,
             set_on_top_cmd,
             set_login_cmd,
@@ -1102,12 +1624,15 @@ pub fn run() {
 
             let shared_state = Shared {
                 core: Mutex::new(Core {
+                    layout_ready: false,
                     prefs: Prefs::default(),
+                    active_monitor: None,
                     last: None,
                     intro: false,
                     intro_gen: 0,
                     minimized: false,
                     drag_from: None,
+                    motion: None,
                     drag_gen: 0,
                 }),
                 provider: provider.clone(),
@@ -1115,6 +1640,10 @@ pub fn run() {
                 data_dir,
             };
             let mut prefs = load_prefs(&shared_state);
+            // Seed all attached screens before the first resize changes the old global size.
+            for m in monitors(&handle).0 {
+                prefs.monitor_scales.entry(monitor_key(&m)).or_insert(prefs.box_scale);
+            }
             // Once installed, the OS is the source of truth for the login item (the user can change it there).
             if !cfg!(debug_assertions) {
                 if let Ok(on) = handle.autolaunch().is_enabled() {
@@ -1140,7 +1669,7 @@ pub fn run() {
                     allow_window_anywhere(&w);
                     hover_when_inactive(&w);
                 }
-                let (x, y) = saved_position(&handle, &shared(&handle), prefs.box_scale).unwrap_or_else(|| default_position(&handle, prefs.box_scale));
+                let (x, y) = saved_position(&handle, &shared(&handle)).unwrap_or_else(|| default_position(&handle));
                 set_win_pos(&w, x, y);
                 let _ = w.set_visible_on_all_workspaces(true);
                 // Click-through until the pointer is over the jukebox itself (the page decides, see start_cursor_feed).

@@ -110,6 +110,43 @@ function install() {
 	// Styles that only the desktop WebKit window needs (see the end of app.css).
 	document.documentElement.classList.add('tauri');
 	let interactive = false;
+    let debug=false, dragId=0, received=0, pointer=-1;
+    void invoke<boolean>('trace_enabled').then(on=>debug=on);
+    let trace: null | { id:number; rows:unknown[]; start:number }=null;
+    function sample(event:string) {
+        if (!trace || trace.rows.length>=4000) return;
+        const stage=document.querySelector('.stage')?.getBoundingClientRect();
+        const block=document.querySelector('.block');
+        const b=block?.getBoundingClientRect();
+        trace.rows.push({ms:Date.now(),t:performance.now(),event,received,
+            viewport:[innerWidth,innerHeight],dpi:devicePixelRatio,stage:[stage?.x,stage?.y],
+            block:[b?.x,b?.y,b?.width,b?.height],capture:block?.hasPointerCapture(pointer)});
+    }
+    function finishTrace(reason:string) {
+        if (!trace) return;
+        sample(reason);
+        send('trace_layout',{id:trace.id,rows:trace.rows});
+        trace=null;
+    }
+    function beginTrace(){
+        if (!debug || ++dragId>6) return;
+        finishTrace('next');
+        received=0;
+        const id=dragId;
+        trace={id,rows:[],start:performance.now()};
+        sample('begin');
+        const frame=()=>{
+            if(trace?.id!==id)return;
+            if(performance.now()-trace.start>15000) return finishTrace('timeout');
+            sample('paint');
+            requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+    }
+    window.addEventListener('pointerdown',e=>{pointer=e.pointerId},true);
+    for(const type of ['lostpointercapture','pointerup','pointercancel','blur','resize']){
+        window.addEventListener(type,()=>sample(type),true);
+    }
 	const held = new Set<number>(); // buttons currently down on the page: never go click-through in the middle of a press or drag
 	const set = (on: boolean) => {
 		if (on === interactive) return;
@@ -155,22 +192,37 @@ function install() {
 		scheduleRefresh();
 	});
 
+	// Request initial state only after all three subscriptions are live.
+	let subscriptions = 0;
+	const subscribed = () => { if (++subscriptions === 3) send('ready'); };
 	const bridge: JukeboxBridge = {
+		layoutReady: () => send('layout_ready'),
 		onState(cb: (s: SpotifyState) => void) {
 			// Listen first, then ask for the current state, so nothing is missed in between.
-			return on<SpotifyState>('jukebox:state', cb, () => send('ready'));
+			return on<SpotifyState>('jukebox:state', cb, subscribed);
 		},
 		control: (cmd) => send('control', { cmd }),
 		setVolume: (v) => send('set_volume', { v }),
 		focusSpotify: () => send('control', { cmd: 'focus' }),
 		minimize: () => send('minimize'),
-		menuSpace: open => send('menu_space', {open}),
 		setInteractive: (on) => {
 			if (!on && (feedTakes || held.size)) return;
 			set(!!on);
 		},
-		onPrefs: (cb) => on('jukebox:prefs', cb),
-		onPlace: (cb) => on('jukebox:place', cb),
+		onPrefs: (cb) => on('jukebox:prefs', cb, subscribed),
+		onPlace: (cb) => {
+            let latest: Parameters<typeof cb>[0] | undefined;
+            type DragFrame = { dragScale: number; uiScale: number; menuArea: number[]; margins: number[]; leftRoom: number; rightRoom: number };
+            const stopFrame = on<DragFrame>('jukebox:drag-frame', frame => {
+                received++;
+                if (latest) cb({ ...latest, ...frame });
+            });
+            const stopPlace = on<Parameters<typeof cb>[0]>('jukebox:place', p => {
+                latest = p;
+                cb(p);
+            }, subscribed);
+            return () => { stopFrame(); stopPlace(); };
+        },
 		setOnTop: (on) => send('set_on_top_cmd', { on: !!on }),
 		log: (...a) => send('log_line', { text: a.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ') }),
 		setLogin: (on) => send('set_login_cmd', { on: !!on }),
@@ -178,9 +230,14 @@ function install() {
 		playClick: (volume) => invoke<boolean>('play_click', { volume }),
 		setClickSounds: (on) => send('set_click_sounds', { on: !!on }),
 		quit: () => send('quit'),
-		dragStart: (gx, gy) => send('drag_start', { gx, gy }),
+		dragStart: (gx, gy) => { beginTrace(); send('drag_start', { gx, gy }); },
 		dragMove: () => {}, // Rust follows the pointer itself (see drag_start in lib.rs)
-		dragEnd: () => send('drag_end')
+		dragEnd: () => {
+            const id=trace?.id;
+            sample('end');
+            send('drag_end');
+            if(id) setTimeout(()=>{if(trace?.id===id) finishTrace('settled')},350);
+        }
 	};
 	window.jukebox = bridge;
 }

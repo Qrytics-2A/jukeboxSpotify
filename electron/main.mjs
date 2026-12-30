@@ -21,7 +21,8 @@ const WIDTH = 1160;
 // The window is mostly empty space around the box: room above for the disc's flight and the song
 // tooltip, and BOTTOM_PAD below for the shadow. The box (BOX px square) is centred, BOTTOM_PAD up from
 // the bottom. BOTTOM_PAD must match `.stage { padding-bottom }` in src/App.svelte.
-const BOX_MAX = 200; // the box at full size: the default, and the largest it can be
+const BOX_BASE = 200; // width at 100%
+const BOX_MAX_SCALE = 3;
 const BOX_MIN_SCALE = 0.45; // the smallest the user can shrink it to
 const BOTTOM_PAD = 464;
 const HEIGHT = 964;
@@ -29,7 +30,7 @@ const MARGIN = 16;
 // The window never changes size; the box is anchored bottom-centre inside it and scales from there, so
 // resizing does not move the box's base.
 let boxScale = 1;
-const boxPx = () => Math.round(BOX_MAX * boxScale);
+const boxPx = () => Math.round(BOX_BASE * boxScale);
 const boxLeft = () => (WIDTH - boxPx()) / 2; // the box's left edge, from the window's left
 const boxTop = () => HEIGHT - BOTTOM_PAD - boxPx(); // the box's top edge, from the window's top
 
@@ -46,7 +47,7 @@ function clampBox(x, y, area) {
 	const topPad = Math.ceil(boxPx() * 0.06) + 4;
 	return {
 		x: clamp(x, area.x - boxLeft(), area.x + area.width - boxLeft() - boxPx()),
-		y: clamp(y, area.y - boxTop() + topPad, area.y + area.height - boxTop() - boxPx())
+		y: clamp(y, area.y - boxTop() + topPad, area.y + area.height - boxTop() - boxPx() - 8)
 	};
 }
 const DEV_URL = process.env.VITE_DEV_URL;
@@ -78,7 +79,7 @@ function loadPrefs() {
 	} catch {
 		// first run: defaults
 	}
-	boxScale = clamp(Number(prefs.boxScale) || 1, BOX_MIN_SCALE, 1);
+	boxScale = clamp(Number(prefs.boxScale) || 1, BOX_MIN_SCALE, BOX_MAX_SCALE);
 	prefs.boxScale = boxScale;
 	// Once installed, the OS is the source of truth for the login item (the user can change it there).
 	if (app.isPackaged) prefs.openAtLogin = app.getLoginItemSettings().openAtLogin;
@@ -318,7 +319,7 @@ app.whenReady().then(() => {
 	// on-screen if growing it pushed an edge off the display.
 	ipcMain.on('jukebox:size', (_e, scale, final) => {
 		if (!win) return;
-		boxScale = clamp(Number(scale) || 1, BOX_MIN_SCALE, 1);
+		boxScale = clamp(Number(scale) || 1, BOX_MIN_SCALE, BOX_MAX_SCALE);
 		if (final) {
 			prefs.boxScale = boxScale;
 			savePrefs();
@@ -347,29 +348,25 @@ app.whenReady().then(() => {
 	ipcMain.on('jukebox:drag-start', () => {
 		if (win) dragFrom = win.getPosition();
 	});
-	/**
-	 * One rect around every display's work area. While dragging, the box is clamped to this instead of
-	 * to the display under the pointer: switching the clamp from one display to the next mid-drag pinned
-	 * the box at the seam until the pointer was a whole box past it, so crossing monitors felt stuck and
-	 * then jumped. The union keeps the motion continuous; with one monitor it is just its work area.
-	 */
-	function dragArea() {
-		let x0 = Infinity;
-		let y0 = Infinity;
-		let x1 = -Infinity;
-		let y1 = -Infinity;
-		for (const d of screen.getAllDisplays()) {
-			const a = d.workArea;
-			x0 = Math.min(x0, a.x);
-			y0 = Math.min(y0, a.y);
-			x1 = Math.max(x1, a.x + a.width);
-			y1 = Math.max(y1, a.y + a.height);
+	// Only extend horizontally into displays where the entire box fits.
+	function dragArea(y) {
+		const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+		const base = clampBox(area.x,y,area).y + HEIGHT - BOTTOM_PAD;
+		const displays = screen.getAllDisplays();
+		let left = area.x, right = area.x + area.width;
+		for (let pass = 0; pass < displays.length; pass++) {
+			for (const {workArea:a} of displays) {
+				if (a.y <= base - boxPx() && a.y + a.height >= base + 8 && a.x <= right && a.x + a.width >= left) {
+					left = Math.min(left,a.x);
+					right = Math.max(right,a.x+a.width);
+				}
+			}
 		}
-		return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+		return {...area,x:left,width:right-left};
 	}
 	ipcMain.on('jukebox:drag-move', (_e, dx, dy) => {
 		if (!win || !dragFrom) return;
-		const { x, y } = clampBox(Math.round(dragFrom[0] + dx), Math.round(dragFrom[1] + dy), dragArea());
+		const { x, y } = clampBox(Math.round(dragFrom[0] + dx), Math.round(dragFrom[1] + dy), dragArea(Math.round(dragFrom[1] + dy)));
 		// setBounds, not setPosition: on Windows with display scaling, setPosition can drift the size.
 		win.setBounds({ x, y, width: WIDTH, height: HEIGHT });
 		sendPlace();

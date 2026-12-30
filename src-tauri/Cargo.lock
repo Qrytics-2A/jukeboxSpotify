@@ -1930,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "jukebox"
-version = "1.0.15"
+version = "1.0.30"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -1943,6 +1943,7 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-single-instance",
  "tokio",
+ "webview2-com",
  "windows",
 ]
 
