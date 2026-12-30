@@ -4,25 +4,16 @@ A Minecraft jukebox that sits on your desktop and opens by itself when Spotify d
 
 ## Download
 
-Get the installer for your computer from the **[latest release](../../releases/latest)**:
+**Release status** — Version 1.0.14 is under Microsoft Defender review. Do not install that version. Windows builds now use native media APIs. Publication of the next installer is pending security review.
 
-| | File | Then |
+When available, download an installer from [GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases/latest).
+
+| Platform | File | Installation |
 |---|---|---|
-| **Windows** | `Jukebox_<version>_x64-setup.exe` | Run it. It installs Jukebox, adds it to your Start menu and Apps list, and starts it. |
-| **Mac (Apple silicon: M1 or newer)** | `Jukebox_<version>_aarch64.dmg` | Open it and drag Jukebox into **Applications**. |
+| Windows x64 | Jukebox-Setup.exe | Open the installer and follow its prompts. |
+| Mac with Apple silicon | Jukebox.dmg | Open the disk image and drag Jukebox into Applications. |
 
-Intel Macs: grab `Jukebox-x64.dmg` from the 1.0.0 release (the last Electron-built one).
-
-Not sure which Mac you have?  menu → **About This Mac**: "Chip: Apple M…" is Apple silicon, "Processor: Intel" is Intel.
-
-Jukebox isn't code-signed (that costs the author a yearly fee), so your computer will warn you the first time. This is expected:
-
-- **Windows:** "Windows protected your PC" → click **More info** → **Run anyway**.
-- **Mac:** if it says the app "can't be opened", open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Jukebox (or right-click the app in Applications → **Open**).
-- **Mac, "Jukebox is damaged and can't be opened":** the app isn't damaged; macOS says this about any downloaded app that isn't notarized. Drag Jukebox into **Applications**, then run this once in Terminal and open it again:
-  ```
-  xattr -cr /Applications/Jukebox.app
-  ```
+The installers are unsigned. If security software blocks a file, leave it blocked and report the version and detection name. Each new release includes SHA256SUMS.txt to check download integrity.
 
 On a Mac, the first time it runs it asks whether Jukebox may control Spotify. Click **OK**: that's how it sees what's playing. It has no Dock icon; look for it in the menu bar, and for the jukebox on your screen whenever Spotify is open.
 
@@ -30,12 +21,18 @@ On a Mac, the first time it runs it asks whether Jukebox may control Spotify. Cl
 
 There is no window, background or panel. It is a transparent, always-on-top overlay that contains only the jukebox block, so it looks like one was placed on your screen. Everything around the block is click-through.
 
+- Open **Settings → Appearance** beside the jukebox to preview a preset or paste a six-digit hex color. Adjust tint, brightness, side shading and note size (25–250%). **Save** applies the finish on this device. **Back** discards edits. **Reset** followed by **Save** restores oak.
+- Drag either menu by its title. Double-click the title to restore automatic placement.
+- Left-click a pet for a random interaction. Three times out of four the cat purrs, the wolf wags or the parrot flaps. Otherwise the cat eats fish, the wolf eats steak or the parrot eats a cookie. Pet sounds follow the click sound settings.
+- In **Appearance → Pets**, press **Test disc change** or **Test walk** to replay animations in the miniature without changing Spotify playback. With no pets selected the miniature shows all three. Use the arrows to preview a variant. Select Cat, Wolf, or Parrot in any combination and press **Save**. Swap the cat and wolf, pick the wolf collar color or move the parrot to the other side of the lid. Ground pets walk to new positions. The parrot dances during playback and flies during record changes. When there is room, the cat and wolf chase it around the box. Otherwise they watch from their seats. Reduced motion keeps all three still.
+- **Click volume** controls only the jukebox sound effects. Enable **Click sounds** and press **Test** to hear the selected level.
 - **Click** the block to play or pause. **Drag** it to move it. It remembers where you left it.
 - **Hover** the box to see the song, drawn like the game's floating "Now playing" text. Hovering the buttons doesn't show it.
-- Two wooden **buttons** on the right face are previous and next. A wooden **slider** on the left face is the volume (macOS only; **scroll** on the box works too). All three are drawn on the cube's faces so they follow its perspective.
+- Two wooden **buttons** on the right face are previous and next. Hover to reveal the **volume slider** on the left face. If Windows has no local Spotify audio session, the dimmed knob marks the midpoint. Drag it to choose a level for the next local playback. Closing Spotify clears that choice. You can also **scroll** on the box once a level is known. All three are drawn on the cube's faces so they follow its perspective.
 - While a song plays the block thumps and notes rise off the lid, bigger when the volume is higher.
 - When the song changes, the record pops out of the box, hovers and spins, slides away as the next one slides in from the right, and drops into the slot.
 - It lives in the menu bar / system tray (quit, start at login, reset position, show without Spotify).
+- On Windows, look under **Show hidden icons** near the clock. Left-click Jukebox to restore it or right-click for the menu. **Show jukebox even when Spotify is closed** persists across restarts. **Start at login** launches the tray app in the background.
 
 ## How it talks to Spotify
 Spotify's own mini-player can't be modified, so this mirrors the real desktop app. No login, API keys or Premium.
@@ -43,7 +40,7 @@ Spotify's own mini-player can't be modified, so this mirrors the real desktop ap
 | OS | Source | Notes |
 |---|---|---|
 | macOS | Spotify's AppleScript interface | Asks once for Automation permission. Reads track, art, position and volume; controls play, skip and volume. |
-| Windows | Windows media session (PowerShell bridge) | Track, play state and play/pause/skip. No volume, so scrolling does nothing there. |
+| Windows | Windows media session and Core Audio (Rust) | Track, play state and play/pause/skip. The slider and scroll wheel control Spotify’s local Windows audio session when available. |
 
 The OS is detected at launch. `JUKEBOX_MOCK=1` fakes Spotify for working on the skin.
 
@@ -71,18 +68,13 @@ npm run tauri:build      # .dmg and/or -setup.exe under src-tauri/target/release
 Needs Node 22+ and a Rust toolchain ([rustup](https://rustup.rs)). It saves its settings, position and log in the same
 folder as the Electron build, so the two can be swapped without losing them.
 
-Status: macOS and Windows both work. Windows runs the same PowerShell bridge as the Electron build
-(`src-tauri/src/spotify/win.rs`), verified against real Spotify: state, play/pause and volume all match what the
-Electron build reports on the same machine. CI builds both (`.github/workflows/tauri-mac.yml` and `tauri-win.yml`),
+The Tauri Windows provider uses the Windows media session and Core Audio APIs directly. The legacy Electron version uses a bundled script subject to local PowerShell policy. CI builds both platforms (`.github/workflows/tauri-mac.yml` and `tauri-win.yml`),
 and tagged releases ship these Rust installers (see Releasing).
 
 ### Releasing
-Installers are built by GitHub Actions (`.github/workflows/release.yml`) on a Windows and a Mac machine. To publish one:
-```
-npm version patch          # bumps package.json and creates the tag, e.g. v0.1.1
-git push origin main --follow-tags
-```
-When the build finishes, the installers appear on the repo's Releases page.
+After security review, push a version tag matching package.json, such as `v1.0.15`. Keep Cargo.toml and both lockfiles in sync. The Release workflow tests both platforms before publishing either installer. Running the workflow manually only produces build artifacts.
+
+[GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases) includes Jukebox-Setup.exe for Windows, Jukebox.dmg for macOS and SHA256SUMS.txt for verification. Use the installer for your platform, not the source archive.
 
 ## Layout
 - `electron/main.mjs` — tray, transparent click-through window, show/hide with Spotify
@@ -93,3 +85,7 @@ When the build finishes, the installers appear on the repo's Releases page.
 - `scripts/make-icons.mjs` — draws the app and tray icons from that same pixel art
 
 Derived from the jukebox in [portfolioSite](https://github.com/Qrytics/portfolioSite).
+
+## Companion artwork
+
+The local sprite sheet uses the supplied Mojang Bedrock samples (11 adult cats, 9 tame wolves and 5 parrots). The Rust example reads the resource pack models, textures and animation channels and renders the frames offline. From src-tauri, run `cargo run --example companions -- PATH_TO_RESOURCE_PACK` to regenerate the sheet. The app does not need the pack at runtime. The renderer uses the 16-unit vertical block edge, the adult cat scale of 0.8, and the projected camera angle to size the companions. Near desktop boundaries, pets may share one side or use a smaller pose to stay visible.

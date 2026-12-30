@@ -16,7 +16,8 @@ body,
 	width: 100%;
 	height: 100%;
 	background: transparent;
-	overflow: hidden;
+	/* Keyboard focus and pointer capture must never scroll the transparent desktop. */
+	overflow: clip;
 }
 
 body {
@@ -44,12 +45,4 @@ html.tauri .stage .line {
 	transition:
 		opacity 0.28s ease-out,
 		transform 0.28s ease-out;
-}
-
-/* The cube is drawn as one 1-unit-tall rect per pixel row, skewed onto each face. The system WebKit anti-aliases the
-   skewed edges, so a hairline of the desktop can show between two rows (tiny light dots on the top face). Letting each
-   row run a hair into the next one, which is painted over it, closes the gaps. Row rects only; the 16-unit shade
-   overlays are left alone. */
-html.tauri .cube rect[height='1'] {
-	height: 1.08px;
 }

@@ -21,12 +21,14 @@ export interface JukeboxBridge {
 	focusSpotify(): void;
 	/** Hide the jukebox until its tray / menu-bar icon is clicked. */
 	minimize(): void;
+	menuSpace?(open:boolean):void;
 	setInteractive(on: boolean): void;
 	/** Saved preferences, sent when the window loads and whenever the tray menu changes them. */
 	onPrefs(cb: (p: { onTop: boolean; openAtLogin: boolean; clickSounds?: boolean; boxScale?: number }) => void): () => void;
 	/** Resize the jukebox: 0.45..1, where 1 is the default and largest. `final` on release, to save it. */
 	setSize(scale: number, final?: boolean): void;
 	/** Play the game's click sound on buttons and the slider. */
+	playClick?(volume: number): Promise<boolean>;
 	setClickSounds(on: boolean): void;
 	/** Where the box is on its screen, as 0..1 fractions of the screen's width and height. */
 	onPlace(cb: (p: { fx: number; fy: number; cx?: number; dw?: number }) => void): () => void;
@@ -37,7 +39,7 @@ export interface JukeboxBridge {
 	setLogin(on: boolean): void;
 	/** Quit the whole program. */
 	quit(): void;
-	dragStart(): void;
+	dragStart(gx: number, gy: number): void;
 	dragMove(dx: number, dy: number): void;
 	dragEnd(): void;
 }

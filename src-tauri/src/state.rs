@@ -81,7 +81,7 @@ impl Cmd {
             _ => None,
         }
     }
-    /// The word the Windows bridge understands on stdin.
+    /// Wire name for the UI control command.
     #[allow(dead_code)]
     pub fn word(self) -> &'static str {
         match self {

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer } from 'vite';
 
+if (process.argv.includes('--mock')) process.env.JUKEBOX_MOCK = '1';
 const require = createRequire(import.meta.url);
 const electronPath = require('electron'); // the package exports the binary path
 

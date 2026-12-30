@@ -17,14 +17,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 // Wide enough that neither the cast shadow nor the floating song text is clipped by the window's edge:
 // the shadow reaches ~94px past the box at a screen edge (plus ~40px of glow), and the up-to-300px text
 // is shifted up to ~135px sideways to stay on screen, so it needs that room beside the box.
-const WIDTH = 560;
+const WIDTH = 1160;
 // The window is mostly empty space around the box: room above for the disc's flight and the song
 // tooltip, and BOTTOM_PAD below for the shadow. The box (BOX px square) is centred, BOTTOM_PAD up from
 // the bottom. BOTTOM_PAD must match `.stage { padding-bottom }` in src/App.svelte.
 const BOX_MAX = 200; // the box at full size: the default, and the largest it can be
 const BOX_MIN_SCALE = 0.45; // the smallest the user can shrink it to
-const BOTTOM_PAD = 64;
-const HEIGHT = 564;
+const BOTTOM_PAD = 464;
+const HEIGHT = 964;
 const MARGIN = 16;
 // The window never changes size; the box is anchored bottom-centre inside it and scales from there, so
 // resizing does not move the box's base.
@@ -120,6 +120,8 @@ function setLogin(on, tellRenderer = false) {
 function savedPosition() {
 	try {
 		const p = JSON.parse(readFileSync(posFile(), 'utf8'));
+		if (Number.isFinite(p.windowWidth)) p.x += (p.windowWidth - WIDTH) / 2;
+		else p.x += (560 - WIDTH) / 2;
 		const area = screen.getDisplayNearestPoint({ x: p.x + WIDTH / 2, y: p.y + HEIGHT / 2 }).workArea;
 		const c = clampBox(p.x, p.y, area);
 		// A saved spot rounded to whole pixels can sit up to half a pixel past the clamp; anything
@@ -226,6 +228,7 @@ function sendPlace() {
 		// and the screen's width.
 		cx: b.x + b.width / 2 - d.x,
 		dw: d.width,
+		menuArea: [b.x+b.width/2-d.x,b.y+b.height-BOTTOM_PAD-d.y,d.width,d.height],
 		fx: (b.x + b.width / 2 - d.x) / d.width,
 		fy: (b.y + b.height - BOTTOM_PAD - boxPx() / 2 - d.y) / d.height // the box's vertical centre
 	});
@@ -235,7 +238,7 @@ function savePosition() {
 	if (!win) return;
 	const [x, y] = win.getPosition();
 	try {
-		writeFileSync(posFile(), JSON.stringify({ x, y }));
+		writeFileSync(posFile(), JSON.stringify({ x, y, windowWidth: WIDTH }));
 	} catch {
 		// not worth interrupting playback over
 	}

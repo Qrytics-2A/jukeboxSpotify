@@ -286,3 +286,96 @@ export const NOTE: Run[] = runs(
 		[...row].map((ch) => (ch === '#' ? 'currentColor' : null))
 	)
 );
+
+export const original = { color: '#a7643f', tint: 0, brightness: 100, shading: 100 };
+export type Finish = typeof original;
+
+export function readFinish(raw: string | null): Finish {
+	try {
+		const f = JSON.parse(raw ?? 'null');
+		if (typeof f?.color === 'string' && /^#[0-9a-f]{6}$/i.test(f.color)
+			&& Number.isInteger(f.tint) && f.tint >= 0 && f.tint <= 100
+			&& Number.isInteger(f.brightness) && f.brightness >= 50 && f.brightness <= 160
+			&& Number.isInteger(f.shading) && f.shading >= 0 && f.shading <= 200) {
+			return { color: f.color, tint: f.tint, brightness: f.brightness, shading: f.shading };
+		}
+	} catch { /* Fall back to the original wood if the saved value is corrupt. */ }
+	return { ...original };
+}
+
+function woodRgb(c: string, finish: Finish, light: number): Rgb {
+	const base = toRgb(c);
+	const tone = toRgb(finish.color);
+	// Carry the wood grain and the dark frame through even at full tint.
+	const value = (base[0] * 0.3 + base[1] * 0.6 + base[2] * 0.1) / 115;
+	return base.map((v, i) => {
+		const tinted = (tone[i] * 0.9 + 16) * value;
+		const mixed = v + (tinted - v) * finish.tint / 100;
+		return Math.round(mixed * light * finish.brightness / 100);
+	}) as Rgb;
+}
+
+export function controlColor(c: string, finish: Finish): string {
+	return toHex(woodRgb(c, finish, 1));
+}
+
+// Sample the three faces into one opaque silhouette. Adjacent SVG tiles can
+// otherwise blend independently with the transparent desktop at fractional zoom.
+export function rasterCube(size: number, finish: Finish = original): Uint8ClampedArray {
+	function texture(runs: Run[], light: number) {
+		const colors: Rgb[] = [];
+		for (const { x, y, w, c } of runs) {
+			const rgb = woodRgb(c, finish, light);
+			for (let i = 0; i < w; i++) colors[y * 16 + x + i] = rgb;
+		}
+		return colors;
+	}
+	const lid = texture(topFace(), 1);
+	const left = texture(sideFace(), 1 - 0.12 * finish.shading / 100);
+	const right = texture(sideFace(), 1 - 0.3 * finish.shading / 100);
+	const data = new Uint8ClampedArray(size * size * 4);
+	const cell = (v: number) => Math.max(0, Math.min(15, Math.floor(v)));
+	for (let row = 0; row < size; row++) {
+		const y = (row + 0.5) * 32 / size;
+		for (let col = 0; col < size; col++) {
+			const x = (col + 0.5) * 32 / size;
+			const slope = Math.abs(x - 16) / 2;
+			if (y < slope || y >= 32 - slope) continue;
+			// Invert the same isometric transforms used by the SVG controls.
+			const seam = 16 - slope;
+			const color = y < seam
+				? lid[cell(y - (x - 16) / 2) * 16 + cell(y + (x - 16) / 2)]
+				: (x < 16 ? left : right)[cell(y - seam) * 16 + cell(x % 16)];
+			const offset = (row * size + col) * 4;
+			data.set(color, offset);
+			data[offset + 3] = 255;
+		}
+	}
+	return data;
+}
+
+// Available room is measured from the centre of the cube in CSS pixels.
+export function layoutPets(mask: number, swap: boolean, size: number, left: number, right: number) {
+	const pets = [0, 1].filter(i => mask & (1 << i)).map(i => {
+		const prefersRight = (i === 1) !== swap;
+		const need = size * (i === 0 ? 0.96 : 1.13);
+		const fits = (prefersRight ? right : left) >= need;
+		return { i, onRight: fits ? prefersRight : right > left, pair: false, outer: false };
+	});
+	if (pets.length === 2 && pets[0].onRight === pets[1].onRight) {
+		for (const pet of pets) {
+			pet.pair = true;
+			pet.outer = (pet.i === 1) !== swap;
+		}
+	}
+	return pets;
+}
+
+// Shift the panel from the cube's centre. Reserve the same space on both
+// tabs so enabling a pet never moves the control underneath the pointer.
+export function panelOffset(size: number, left: number, right: number, viewport: number) {
+	const half = 136;
+	const usable = Math.min(viewport / 2, Math.max(left, right)) - half - 8;
+	const desired = half + 16 + size * 1.39;
+	return (right >= left ? 1 : -1) * Math.max(0, Math.min(desired, usable));
+}

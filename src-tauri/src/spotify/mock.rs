@@ -127,5 +127,28 @@ impl Provider for Mock {
 
     fn set_volume(&self, v: f64) {
         self.0.lock().unwrap().volume = v.clamp(0.0, 1.0);
+        emit(&self.0);
     }
+}
+
+#[test]
+fn playback_controls_report_changes_while_paused() {
+    let player = create();
+    let (tx, rx) = std::sync::mpsc::channel();
+    player.0.lock().unwrap().sink = Some(Arc::new(move |s| tx.send(s).unwrap()));
+    player.control(Cmd::Toggle);
+    let paused = rx.try_recv().unwrap();
+    assert_eq!(paused.status, "paused");
+    player.control(Cmd::Prev);
+    let last = rx.try_recv().unwrap();
+    assert_eq!(last.title, TRACKS.last().unwrap().0);
+    assert_eq!(last.position_ms, 0.0);
+    player.control(Cmd::Next);
+    assert_eq!(rx.try_recv().unwrap().title, paused.title);
+    for (input, expected) in [(-1.0, 0.0), (0.42, 0.42), (2.0, 1.0)] {
+        player.set_volume(input);
+        assert_eq!(rx.try_recv().unwrap().volume, Some(expected));
+    }
+    player.control(Cmd::Toggle);
+    assert_eq!(rx.try_recv().unwrap().status, "playing");
 }

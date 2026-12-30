@@ -43,8 +43,14 @@ public static class SpotifyVolume {
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator {
-        void Unused1();
+        void EnumAudioEndpoints(EDataFlow flow, uint mask, out IMMDeviceCollection devices);
         void GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, out IMMDevice ppDevice);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceCollection {
+        void GetCount(out uint count);
+        void Item(uint index, out IMMDevice device);
     }
 
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -97,8 +103,24 @@ public static class SpotifyVolume {
         volume = null;
         ISimpleAudioVolume fallback = null;
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-        IMMDevice device;
-        enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device);
+        // Spotify may use headphones or a per-app output instead of the default.
+        IMMDeviceCollection devices;
+        enumerator.EnumAudioEndpoints(EDataFlow.eRender, 1, out devices);
+        uint count;
+        devices.GetCount(out count);
+        for (uint index = 0; index < count; index++) {
+            try {
+                IMMDevice device;
+                devices.Item(index, out device);
+                if (FindOnDevice(device, pids, ref fallback, out volume)) return true;
+            } catch (COMException) { /* endpoint disconnected during enumeration */ }
+        }
+        volume = fallback;
+        return volume != null;
+    }
+
+    private static bool FindOnDevice(IMMDevice device, int[] pids, ref ISimpleAudioVolume fallback, out ISimpleAudioVolume volume) {
+        volume = null;
         object o;
         device.Activate(typeof(IAudioSessionManager2).GUID, 23, IntPtr.Zero, out o);
         var mgr = (IAudioSessionManager2)o;
@@ -121,7 +143,6 @@ public static class SpotifyVolume {
             if (state == 1) { volume = v; return true; }
             if (fallback == null && state != 2) fallback = v;
         }
-        if (fallback != null) { volume = fallback; return true; }
         return false;
     }
 
@@ -216,11 +237,20 @@ while ($true) {
 		session = $false; raw = $null  # diagnostics: was a Spotify session found, and what did Windows call its state
 	}
 	try {
-		if ($null -eq $mgr) { $mgr = Await ($mgrType::RequestAsync()) $mgrType }
+		$cmd = $null
 
 		if ($cmdTask.IsCompleted) {
 			$cmd = $cmdTask.Result
 			if ($null -eq $cmd) { break }
+			# Consume before dispatch so a failed skip cannot replay forever.
+			$cmdTask = $stdin.ReadLineAsync()
+		}
+		# Spotify.exe exactly. A leftover updater or crash-reporter process is not the player.
+		# The pids double as the volume lookup: only the desktop app's own audio session counts.
+		[int[]]$spotifyPids = @(Get-Process -Name Spotify -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+		$out.running = $spotifyPids.Count -gt 0
+		if ($null -eq $mgr) { $mgr = Await ($mgrType::RequestAsync()) $mgrType }
+		if ($null -ne $cmd) {
 			$cmdText = $cmd.Trim()
 			if ($VolumeOK -and $cmdText -match '^vol\s+([0-9]*\.?[0-9]+)$') {
 				$want = [Math]::Max(0.0, [Math]::Min(1.0, [float]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)))
@@ -240,13 +270,8 @@ while ($true) {
 					}
 				}
 			}
-			$cmdTask = $stdin.ReadLineAsync()
 		}
 
-		# Spotify.exe exactly. A leftover updater or crash-reporter process is not the player.
-		# The pids double as the volume lookup: only the desktop app's own audio session counts.
-		[int[]]$spotifyPids = @(Get-Process -Name Spotify -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-		$out.running = $spotifyPids.Count -gt 0
 		if ($out.running) {
 			$s = Get-SpotifySession
 			if ($s) {

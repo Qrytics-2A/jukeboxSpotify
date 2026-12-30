@@ -4,12 +4,9 @@
  * (null with nothing local to turn up, hiding the slider); discs use a generated colour.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SCRIPT = fileURLToPath(new URL('./win-bridge.ps1', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('./win-bridge.ps1', import.meta.url)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const OFF = { running: false, status: 'stopped', title: '', artist: '', album: '', artUrl: null, durationMs: 0, positionMs: 0, volume: null, error: null };
 
 export function createWinProvider(log = () => {}) {
@@ -20,14 +17,8 @@ export function createWinProvider(log = () => {}) {
 
 	function launch() {
 		if (stopped) return;
-		// The bridge runs from a file, not -EncodedCommand: the script outgrew the command line
-		// (base64 past ~32KB fails to spawn), and a file needs no quoting or asar tricks either.
-		// Rewritten on every launch, so it can never go stale.
-		const dir = join(tmpdir(), 'jukebox');
-		mkdirSync(dir, { recursive: true });
-		const cached = join(dir, 'win-bridge.ps1');
-		writeFileSync(cached, readFileSync(SCRIPT, 'utf8'));
-		child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', cached], {
+		// Use the bundled file directly and honor the local script execution policy.
+		child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', SCRIPT], {
 			windowsHide: true,
 			stdio: ['pipe', 'pipe', 'pipe']
 		});

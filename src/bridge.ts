@@ -110,15 +110,22 @@ function install() {
 	// Styles that only the desktop WebKit window needs (see the end of app.css).
 	document.documentElement.classList.add('tauri');
 	let interactive = false;
-	let held = 0; // buttons currently down on the page: never go click-through in the middle of a press or drag
+	const held = new Set<number>(); // buttons currently down on the page: never go click-through in the middle of a press or drag
 	const set = (on: boolean) => {
 		if (on === interactive) return;
 		interactive = on;
 		send('set_interactive', { on });
 	};
 
-	window.addEventListener('pointerdown', () => held++, true);
-	const release = () => (held = Math.max(0, held - 1));
+	window.addEventListener('pointerdown', e => held.add(e.pointerId), true);
+	const release = (e: PointerEvent) => {
+		if (held.delete(e.pointerId) && !held.size) requestAnimationFrame(() => refresh());
+	};
+	window.addEventListener('lostpointercapture', release, true);
+	window.addEventListener('blur', () => {
+		held.clear();
+		requestAnimationFrame(refresh);
+	});
 	window.addEventListener('pointerup', release, true);
 	window.addEventListener('pointercancel', release, true);
 
@@ -127,13 +134,25 @@ function install() {
 	// window between click-through and interactive; while the feed says the pointer is on something pressable, "off"
 	// from the page is ignored.
 	let feedTakes = false;
-	on<{ x: number; y: number; inside: boolean }>('jukebox:cursor', ({ x, y, inside }) => {
-		if (held > 0) return; // mid-press or mid-drag: the page has the pointer captured
+	let point = { x: 0, y: 0, inside: false };
+	let queued = false;
+	function scheduleRefresh() {
+		if (queued) return;
+		queued = true;
+		requestAnimationFrame(() => { queued = false; refresh(); });
+	}
+	function refresh() {
+		const { x, y, inside } = point;
+		if (held.size) return; // mid-press or mid-drag: the page has the pointer captured
 		mirrorHoverRules();
 		const el = inside ? document.elementFromPoint(x, y) : null;
 		feedTakes = inside && takesMouse(el);
-		setHovered(inside ? el : null);
+		setHovered(el?.closest('.menu') ?? el);
 		set(feedTakes);
+	}
+	on<typeof point>('jukebox:cursor', next => {
+		point = next;
+		scheduleRefresh();
 	});
 
 	const bridge: JukeboxBridge = {
@@ -145,8 +164,9 @@ function install() {
 		setVolume: (v) => send('set_volume', { v }),
 		focusSpotify: () => send('control', { cmd: 'focus' }),
 		minimize: () => send('minimize'),
+		menuSpace: open => send('menu_space', {open}),
 		setInteractive: (on) => {
-			if (!on && feedTakes) return;
+			if (!on && (feedTakes || held.size)) return;
 			set(!!on);
 		},
 		onPrefs: (cb) => on('jukebox:prefs', cb),
@@ -155,9 +175,10 @@ function install() {
 		log: (...a) => send('log_line', { text: a.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ') }),
 		setLogin: (on) => send('set_login_cmd', { on: !!on }),
 		setSize: (scale, final) => send('set_size', { scale, fin: !!final }),
+		playClick: (volume) => invoke<boolean>('play_click', { volume }),
 		setClickSounds: (on) => send('set_click_sounds', { on: !!on }),
 		quit: () => send('quit'),
-		dragStart: () => send('drag_start'),
+		dragStart: (gx, gy) => send('drag_start', { gx, gy }),
 		dragMove: () => {}, // Rust follows the pointer itself (see drag_start in lib.rs)
 		dragEnd: () => send('drag_end')
 	};

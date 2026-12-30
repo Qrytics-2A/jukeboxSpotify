@@ -16,8 +16,8 @@
       {
         "label": "main",
         "title": "Jukebox",
-        "width": 560,
-        "height": 564,
+        "width": 1160,
+        "height": 964,
         "resizable": false,
         "maximizable": false,
         "minimizable": false,

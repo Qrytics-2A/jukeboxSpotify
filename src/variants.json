@@ -1,0 +1,108 @@
+[
+  [
+    {
+      "name": "Calico",
+      "key": "calico"
+    },
+    {
+      "name": "White",
+      "key": "white"
+    },
+    {
+      "name": "Tuxedo",
+      "key": "black"
+    },
+    {
+      "name": "Red tabby",
+      "key": "red"
+    },
+    {
+      "name": "Siamese",
+      "key": "siamese"
+    },
+    {
+      "name": "British shorthair",
+      "key": "british"
+    },
+    {
+      "name": "Persian",
+      "key": "persian"
+    },
+    {
+      "name": "Ragdoll",
+      "key": "ragdoll"
+    },
+    {
+      "name": "Tabby",
+      "key": "tabby"
+    },
+    {
+      "name": "Jellie",
+      "key": "jellie"
+    },
+    {
+      "name": "Black",
+      "key": "all_black"
+    }
+  ],
+  [
+    {
+      "name": "Pale",
+      "key": "pale_tame"
+    },
+    {
+      "name": "Ashen",
+      "key": "ashen_tame"
+    },
+    {
+      "name": "Black",
+      "key": "black_tame"
+    },
+    {
+      "name": "Chestnut",
+      "key": "chestnut_tame"
+    },
+    {
+      "name": "Rusty",
+      "key": "rusty_tame"
+    },
+    {
+      "name": "Snowy",
+      "key": "snowy_tame"
+    },
+    {
+      "name": "Spotted",
+      "key": "spotted_tame"
+    },
+    {
+      "name": "Striped",
+      "key": "striped_tame"
+    },
+    {
+      "name": "Woods",
+      "key": "woods_tame"
+    }
+  ],
+  [
+    {
+      "name": "Red & blue",
+      "key": "red_blue"
+    },
+    {
+      "name": "Blue",
+      "key": "blue"
+    },
+    {
+      "name": "Green",
+      "key": "green"
+    },
+    {
+      "name": "Yellow & blue",
+      "key": "yellow_blue"
+    },
+    {
+      "name": "Grey",
+      "key": "grey"
+    }
+  ]
+]

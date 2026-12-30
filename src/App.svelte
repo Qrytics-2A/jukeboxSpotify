@@ -1,6 +1,45 @@
 <script lang="ts">
+	import { sprite } from './preview';
+	import fish from './fish_raw.png';
+	import steak from './beef_cooked.png';
+	import cookie from './cookie.png';
+	import purrUrl from './sounds/purr.wav';
+	const snacks = [fish,steak,cookie];
+	const food = ['fish','steak','a cookie'];
+	let reactions = $state([0,0,0]);
+	let serial = 0;
+	import bark from './sounds/bark.wav';
+	import chirp from './sounds/chirp.wav';
+	import bite from './sounds/bite.wav';
+	import crunch from './sounds/crunch.wav';
+	const voices = [purrUrl,bark,chirp];
+	const sounds:HTMLAudioElement[][] = [[],[],[]];
+	function silence(i:number) {
+		sounds[i].forEach(sound => sound.pause());
+		sounds[i] = [];
+	}
+	const rewards:ReturnType<typeof setTimeout>[] = [];
+	onMount(() => () => { rewards.forEach(clearTimeout); sounds.forEach((_,i) => silence(i)); });
+	function reward(i:number) {
+		const feed = Math.random() < 0.25;
+		clearTimeout(rewards[i]);
+		reactions[i] = ++serial * (feed ? -1 : 1);
+		rewards[i] = setTimeout(() => reactions[i] = 0, feed ? 1550 : 1800);
+		silence(i);
+		if (clickSounds && clickVolume) {
+			const clips = feed ? [voices[i], i === 2 ? crunch : bite] : [voices[i]];
+			for (const url of clips) {
+				const sound = new Audio(url);
+				sound.volume = clickVolume / 100 * (feed ? 0.62 : 0.85);
+				sounds[i].push(sound);
+				void sound.play().catch(() => {});
+			}
+		}
+	}
+	import { walk, fly } from './movement';
+	import variants from './variants.json';
 	import { onMount, tick } from 'svelte';
-	import { NOTE, iconPadSprite, knobSprite, padSprite, sideFace, songDisc, topFace, type Run } from './pixels';
+	import { NOTE, iconPadSprite, knobSprite, padSprite, rasterCube, layoutPets, panelOffset, controlColor, original, readFinish, type Finish, songDisc, type Run } from './pixels';
 	import type { SpotifyState } from './types';
 
 	/**
@@ -9,7 +48,7 @@
 	 *
 	 *   click the block      play / pause
 	 *   two wooden buttons   previous / next, set into the right face of the box
-	 *   wooden slider        volume, set into the left face (hidden while there is nothing local to turn up)
+	 *   wooden slider        volume, set into the left face (can queue a level while paused)
 	 *   scroll on the block  volume too
 	 *   drag the block       move it anywhere on screen
 	 *   hover the block      "Now playing: artist - song" floats above it (not over the buttons/slider)
@@ -18,8 +57,114 @@
 	 * The one floating line (game-style, no box) shows the song on hover, the volume while adjusting,
 	 * or a connection problem. When the song changes, the record pops out and the next drops in.
 	 */
-	const SIDE = sideFace();
-	const TOP = topFace();
+	const companions = ['Cat', 'Wolf', 'Parrot'] as const;
+	let editing = $state(false);
+	const defaultLayout = { swap: false, birdLeft: false, collar: '#bf252b' };
+	let layout = $state({ ...defaultLayout });
+	let draftLayout = $state({ ...defaultLayout });
+	const activeLayout = $derived(editing ? draftLayout : layout);
+	let coats = $state([0, 0, 0]);
+	let draftCoats = $state([0, 0, 0]);
+	let choosingPets = $state(false);
+	const offsets = [0, variants[0].length, variants[0].length + variants[1].length];
+	const lastRow = offsets[2] + variants[2].length * 2 - 1;
+	function rowPosition(i: number, idle = false) {
+		const row = offsets[i] + (editing ? draftCoats : coats)[i] + (idle ? variants[2].length : 0);
+		return row * 100 / lastRow + '%';
+	}
+
+	function cycle(i: number, direction: number) {
+		const count = variants[i].length;
+		draftCoats[i] = (draftCoats[i] + direction + count) % count;
+		draftPets |= 1 << i;
+		playClick();
+	}
+	let pets = $state(0);
+	let draftPets = $state(0);
+	let noteSize = $state(100);
+	let draftSize = $state(100);
+	let clickVolume = $state(100);
+	const petMask = $derived(editing ? draftPets : pets);
+	const optionsKey = 'jukebox.options.v1';
+	function storeOptions() {
+		localStorage.setItem(optionsKey, JSON.stringify({ pets, coats, layout, clickVolume, noteSize }));
+	}
+	onMount(() => {
+		try {
+			const saved = JSON.parse(localStorage.getItem(optionsKey) ?? '{}');
+			layout = {
+				swap: saved.layout?.swap === true,
+				birdLeft: saved.layout?.birdLeft === true,
+				collar: /^#[0-9a-f]{6}$/i.test(saved.layout?.collar) ? saved.layout.collar : defaultLayout.collar
+			};
+			coats = variants.map((group, i) => {
+				const index = saved.coats?.[i];
+				return Number.isInteger(index) && index >= 0 && index < group.length ? index : 0;
+			});
+			if (Number.isInteger(saved.pets) && saved.pets >= 0 && saved.pets <= 7) pets = saved.pets;
+			if (Number.isInteger(saved.noteSize) && saved.noteSize >= 25 && saved.noteSize <= 250) noteSize = saved.noteSize;
+			if (Number.isInteger(saved.clickVolume) && saved.clickVolume >= 0 && saved.clickVolume <= 100) clickVolume = saved.clickVolume;
+		} catch { /* Use defaults when storage is unavailable. */ }
+	});
+	function adjustClick(value: number) {
+		clickVolume = Math.round(value);
+		try { storeOptions(); } catch { window.jukebox?.log?.('Could not store click level'); }
+	}
+	const finishKey = 'jukebox.finish.v1';
+	const presets = [
+		['Oak', '#a7643f'], ['Rose', '#f389a6'], ['Ember', '#ed593d'], ['Honey', '#f3b450'],
+		['Moss', '#83b16c'], ['Ocean', '#4388cc'], ['Lilac', '#ab86ec'], ['Slate', '#677183']
+	];
+	const controls = [
+		['Tint', 'tint', 0, 100], ['Brightness', 'brightness', 50, 160], ['Shading', 'shading', 0, 200]
+	] as const;
+	let finish = $state<Finish>({ ...original });
+	let draft = $state<Finish>({ ...original });
+	const visibleFinish = $derived(editing ? draft : finish);
+	let saveError = $state(false);
+	let preferredSide = $state(1);
+	let appearanceBtn = $state<HTMLButtonElement>();
+	onMount(() => {
+		try { finish = readFinish(localStorage.getItem(finishKey)); } catch { /* storage disabled */ }
+	});
+	async function appearance(open: boolean) {
+		playClick();
+		choosingPets = false;
+		if (open) {
+			const [left,,width] = place.menuArea ?? [place.cx ?? 580,0,place.dw ?? 1160];
+			preferredSide = left > width/2 ? -1 : 1;
+		}
+		if (open) { draftSize = noteSize; draft = { ...finish }; draftPets = pets; draftCoats = [...coats]; draftLayout = { ...layout }; }
+		editing = open;
+		saveError = false;
+		await tick();
+		(open ? closeBtn : appearanceBtn)?.focus({preventScroll:true});
+	}
+	function saveFinish() {
+		playClick();
+		try {
+			localStorage.setItem(finishKey, JSON.stringify(draft));
+			localStorage.setItem(optionsKey, JSON.stringify({ pets: draftPets, coats: draftCoats, layout: draftLayout, clickVolume, noteSize: draftSize }));
+		}
+		catch { saveError = true; return; }
+		noteSize = draftSize;
+		pets = draftPets;
+		coats = [...draftCoats];
+		layout = { ...draftLayout };
+		finish = { ...draft };
+		closeMenu();
+	}
+	function drawCube(canvas: HTMLCanvasElement, style: Finish) {
+		function paint(value: Finish) {
+			const ctx = canvas.getContext('2d');
+			if (!ctx) return;
+			const pixels = ctx.createImageData(canvas.width, canvas.height);
+			pixels.data.set(rasterCube(canvas.width, value));
+			ctx.putImageData(pixels, 0, 0);
+		}
+		paint(style);
+		return { update: paint };
+	}
 	/** Position in the right face's own 16×16 grid (the face is skewed by the same matrix as the box). */
 	/** x, y are each button's centre. The 6×7 sprite is drawn at half scale (3×3.5 grid units). */
 	const PADS = [
@@ -68,21 +213,22 @@
 	}
 
 	// ── Click vs drag on the block ──
-	let down: { x: number; y: number; id: number } | null = null;
+	let down: { x: number; y: number; id: number; gx: number; gy: number } | null = null;
 	let pendingDrag: [number, number] | null = null;
 	let dragRaf = 0;
 	function onDown(e: PointerEvent) {
-		if (e.button !== 0) return;
-		down = { x: e.screenX, y: e.screenY, id: e.pointerId };
+		if (down || e.button !== 0) return;
+		down = { x: e.screenX, y: e.screenY, id: e.pointerId, gx: e.clientX-margins[0], gy: e.clientY-margins[1] };
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 	function onMove(e: PointerEvent) {
-		if (!down) return;
+		if (!down || down.id !== e.pointerId) return;
+		if (!(e.buttons & 1)) return onUp(e);
 		const dx = e.screenX - down.x;
 		const dy = e.screenY - down.y;
 		if (!dragging && Math.hypot(dx, dy) > 5) {
 			dragging = true;
-			window.jukebox?.dragStart();
+			window.jukebox?.dragStart(down.gx, down.gy);
 		}
 		if (dragging) {
 			// One move per frame at most: a mouse reports far faster than the screen refreshes, and each
@@ -94,8 +240,10 @@
 			});
 		}
 	}
-	function onUp() {
-		if (!down) return;
+	function onUp(e: PointerEvent) {
+		if (!down || down.id !== e.pointerId) return;
+		cancelAnimationFrame(dragRaf);
+		dragRaf = 0;
 		const wasDrag = dragging;
 		down = null;
 		dragging = false;
@@ -104,7 +252,7 @@
 			pendingDrag = null;
 			window.jukebox?.dragEnd();
 		}
-		else press();
+		else if (e.type === 'pointerup') press();
 		unfocus();
 	}
 	function press() {
@@ -123,11 +271,10 @@
 	}
 
 	function onWheel(e: WheelEvent) {
-		if (s.volume === null) return;
+		if (level === null) return;
 		e.preventDefault();
-		const v = Math.max(0, Math.min(1, s.volume + (e.deltaY < 0 ? 0.05 : -0.05)));
-		s.volume = v;
-		window.jukebox?.setVolume(v);
+		const v = Math.max(0, Math.min(1, level + (e.deltaY < 0 ? 0.05 : -0.05)));
+		chooseVolume(v, true);
 		showVol(v);
 	}
 
@@ -142,7 +289,18 @@
 	let faceL = $state<SVGGElement | undefined>();
 	let volDrag = false;
 	let lastSend = 0;
-	const knobY = $derived(TRACK.top + (1 - (s.volume ?? 0)) * TRAVEL);
+	// Windows can release the audio session while paused. Never change system volume.
+	let queued = $state<number | null>(null);
+	const level = $derived(queued ?? s.volume);
+	const knobY = $derived(TRACK.top + (1 - (level ?? 0.5)) * TRAVEL);
+	function chooseVolume(v: number, send: boolean) {
+		if (s.volume === null) {
+			queued = v;
+			return;
+		}
+		s.volume = v;
+		if (send) window.jukebox?.setVolume(v);
+	}
 
 	function faceY(e: PointerEvent): number {
 		const m = faceL?.getScreenCTM();
@@ -156,13 +314,11 @@
 
 	function dragVolume(e: PointerEvent) {
 		const v = Math.max(0, Math.min(1, 1 - (faceY(e) - TRACK.top - KNOB.h / 2) / TRAVEL));
-		s.volume = v;
 		// Each send is an osascript call, so don't fire one per pointer event.
 		const now = performance.now();
-		if (now - lastSend > 90) {
-			lastSend = now;
-			window.jukebox?.setVolume(v);
-		}
+		const send = now - lastSend > 90;
+		if (send) lastSend = now;
+		chooseVolume(v, send);
 		showVol(v);
 	}
 	function volDown(e: PointerEvent) {
@@ -183,11 +339,10 @@
 	}
 	function volKey(e: KeyboardEvent) {
 		const d = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 0.05 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -0.05 : 0;
-		if (!d || s.volume === null) return;
+		if (!d) return;
 		e.preventDefault();
-		const v = Math.max(0, Math.min(1, s.volume + d));
-		s.volume = v;
-		window.jukebox?.setVolume(v);
+		const v = Math.max(0, Math.min(1, (level ?? 0.5) + d));
+		chooseVolume(v, true);
 		showVol(v);
 	}
 
@@ -201,7 +356,7 @@
 	let clickSounds = $state(true);
 	let warnedNoClick = false;
 	function playClick() {
-		if (!clickSounds) return;
+		if (!clickSounds || !clickVolume) return;
 		if (!clickUrl) {
 			if (!warnedNoClick) console.warn('Jukebox: no click sound found. Put click.ogg, click.mp3 or click.wav in src/sounds/.');
 			warnedNoClick = true;
@@ -209,8 +364,13 @@
 		}
 		// A fresh element per click, so rapid clicks overlap instead of cutting each other off. The file is
 		// cached after the first load, so this is cheap.
+		if (window.jukebox?.playClick && /Windows/.test(navigator.userAgent)) {
+			void window.jukebox.playClick(clickVolume).then(ok => { if (!ok) browserClick(); }, browserClick);
+		} else browserClick();
+	}
+	function browserClick() {
 		const a = new Audio(clickUrl);
-		a.volume = 0.6;
+		a.volume = clickVolume / 100;
 		a.addEventListener('error', () => console.warn('Jukebox: the click sound failed to load', clickUrl), { once: true });
 		a.play().catch((err) => console.warn('Jukebox: the click sound would not play', err));
 	}
@@ -268,7 +428,7 @@
 	/** Overall shadow strength, applied to the cast shadow and both contact edges alike: 1 is the previous
 	 *  darkness, lower is lighter. The position-dependent shading below varies around this. */
 	const SHADOW_GAIN = 0.68;
-	let place = $state<{ fx: number; fy: number; cx?: number; dw?: number }>({ fx: 0.5, fy: 1 });
+	let place = $state<{ fx: number; fy: number; cx?: number; dw?: number; margins?: number[]; menuArea?: number[]; roomAboveBase?: number; leftRoom?: number; rightRoom?: number }>({ fx: 0.5, fy: 1 });
 
 	// ── Keep the floating text on the screen ──
 	// The text is centred on the box and can be wider than it, so beside a screen edge its overhang is cut
@@ -298,7 +458,7 @@
 			return;
 		}
 		if (!lineEl || place.fy >= 0.5) return;
-		if (window.screenY + lineEl.getBoundingClientRect().top < 8) lineBelow = true;
+		if (lineEl.getBoundingClientRect().top - margins[1] + (place.roomAboveBase ?? 500) - 500 < 8) lineBelow = true;
 	});
 	const shadow = $derived.by(() => {
 		const dx = Math.max(-1, Math.min(1, (place.fx - 0.5) * 2)); // -1 far left .. 0 under the sun .. 1 far right
@@ -347,7 +507,61 @@
 	}
 
 	// ── Settings panel, opened by the cogwheel ──
+	const sidePets = $derived.by(() => {
+		const size = 200 * zoom;
+		return layoutPets(petMask, activeLayout.swap, size,
+			place.leftRoom ?? place.cx ?? 500,
+			place.rightRoom ?? ((place.dw ?? 1000) - (place.cx ?? 500)));
+	});
+	const menuShift = $derived.by(() => {
+		if (editing) {
+			// Keep the chosen side through the monitor midpoint. The work-area
+			// clamp slides the panel inward when that side runs out of space.
+			return preferredSide * panelOffset(200 * zoom, 0, 580, 1160);
+		}
+		const half = 92;
+		if (place.cx === undefined || !place.dw) return 0;
+		return Math.max(half - place.cx, Math.min(0, place.dw - place.cx - half));
+	});
+	const margins = $derived(place.margins ?? [0,0,0,0]);
+	const menuHeight = $derived(editing ? 480 : 268);
+	let moved = $state<{x:number;y:number} | null>(null);
+	const panel = $derived.by(() => {
+		const [left, above, width, height] = place.menuArea ?? [window.innerWidth/2,500,window.innerWidth,window.innerHeight];
+		const half = editing ? 136 : 84;
+		const limit = (v:number, a:number, b:number) => Math.max(a,Math.min(b,v));
+		return {
+			x: limit(moved?.x ?? menuShift, half+6-Math.min(left,580+margins[0]), Math.min(width-left,580+margins[2])-half-6),
+			y: limit(moved?.y ?? -menuHeight-4, 6-Math.min(above,500+margins[1]),Math.min(height-above,464+margins[3])-menuHeight-6)
+		};
+	});
+	let expanded = $state(false);
+	let grip = {x:0,y:0,id:-1};
+	let pendingOrigin = $state([0,0]);
+	function grab(e:PointerEvent) {
+		if(e.button !== 0 || !e.isPrimary) return;
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		grip = {x:e.screenX-panel.x,y:e.screenY-panel.y,id:e.pointerId};
+	}
+	function slide(e:PointerEvent) {
+		if (grip.id !== e.pointerId || !(e.buttons & 1) ||
+			!(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
+		const [left,above,width,height] = place.menuArea ?? [580,500,1160,964];
+		const half = editing ? 136 : 84;
+		const x = Math.max(half+6-left, Math.min(e.screenX-grip.x,width-left-half-6));
+		const y = Math.max(6-above, Math.min(e.screenY-grip.y,height-above-menuHeight-6));
+		moved = {x,y};
+		if (!expanded && (Math.abs(x)+half > 574 || y < -494 || y+menuHeight > 458)) {
+			pendingOrigin = [Math.max(0,left-580),Math.max(0,above-500)];
+			expanded = true;
+		}
+	}
 	let menuOpen = $state(false);
+	$effect(() => {
+		if (!menuOpen || !expanded) return;
+		window.jukebox?.menuSpace?.(true);
+		return () => window.jukebox?.menuSpace?.(false);
+	});
 	let loginOn = $state(false);
 	/** "Close jukebox" was pressed once; a second press within 3s quits. */
 	let confirming = $state(false);
@@ -355,12 +569,15 @@
 	let closeBtn = $state<HTMLButtonElement | undefined>();
 
 	async function openMenu() {
+		moved = null;
+		expanded = false;
 		menuOpen = true;
 		await tick();
-		closeBtn?.focus();
+		closeBtn?.focus({preventScroll:true});
 	}
 	function closeMenu() {
 		menuOpen = false;
+		editing = false;
 		confirming = false;
 		clearTimeout(confirmTimer);
 		interactive(false); // the panel vanishes under the pointer, so no pointerleave will fire
@@ -387,7 +604,7 @@
 	}
 	$effect(() => {
 		if (!menuOpen) return;
-		const esc = (e: KeyboardEvent) => e.key === 'Escape' && closeMenu();
+		const esc = (e: KeyboardEvent) => e.key === 'Escape' && (editing ? appearance(false) : closeMenu());
 		window.addEventListener('keydown', esc);
 		return () => window.removeEventListener('keydown', esc);
 	});
@@ -528,6 +745,7 @@
 	/** `back`: going to the previous song, so the old disc slides out to the RIGHT and the new one slides in
 	 *  from the LEFT. Going forward is the other way round (out to the left, in from the right). */
 	let anim = $state<{ from: Run[]; to: Run[]; phase: Phase; back: boolean } | null>(null);
+	let flightStart = $state(0);
 	let animTimers: ReturnType<typeof setTimeout>[] = [];
 	let shownKey = '';
 	/** The last two songs, most recent last, so a change back to the song before can be told from a skip. */
@@ -546,8 +764,43 @@
 		return d;
 	}
 
+	// The miniature uses the same poses and timing but never sends playback commands.
+	let previewRun = $state(0);
+	let previewStart = $state(0);
+	let previewSwap = $state(false);
+	let previewPhase = $state<Phase>('pop');
+	let previewTimers: ReturnType<typeof setTimeout>[] = [];
+	const previewMask = $derived(draftPets || 7);
+	const previewSeats = $derived(layoutPets(previewMask, draftLayout.swap !== previewSwap, 54, 120, 120));
+	function clearPreview() {
+		previewTimers.forEach(clearTimeout);
+		previewTimers = [];
+		previewStart = 0;
+		previewSwap = false;
+	}
+	function previewMotion(mode: 'record' | 'walk') {
+		clearPreview();
+		if (mode === 'record') previewRun++;
+		if (mode === 'walk') {
+			previewSwap = true;
+			previewTimers.push(setTimeout(() => previewSwap = false, 1450));
+			return;
+		}
+		previewStart = performance.now();
+		previewPhase = 'pop';
+		for (const [phase, delay] of SCHEDULE) {
+			previewTimers.push(setTimeout(() => previewPhase = phase, delay));
+		}
+		previewTimers.push(setTimeout(clearPreview, ANIM_END));
+	}
+	$effect(() => {
+		if (!editing || !choosingPets) return;
+		return clearPreview;
+	});
+
 	function runChange(from: Run[], to: Run[], back: boolean) {
 		animTimers.forEach(clearTimeout);
+		flightStart = performance.now();
 		anim = { from, to, phase: 'pop', back };
 		animTimers = SCHEDULE.map(([phase, at]) =>
 			setTimeout(() => {
@@ -573,7 +826,8 @@
 			history = history.slice(-8);
 		}
 		// First song after nothing, or Spotify stopping: nothing to hand over.
-		if (!key || !prev || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		if (!key) { animTimers.forEach(clearTimeout); anim = null; return; }
+		if (!prev || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 		runChange(anim ? anim.to : discFor(prev), discFor(key), back);
 	});
 
@@ -600,10 +854,18 @@
 	// While the knob is being dragged, keep the local volume: a poll result would yank it back.
 	onMount(() =>
 		window.jukebox?.onState((next) => {
-		// Block body, so the state object is not returned across the bridge (see onPlace above).
-		s = volDrag ? { ...next, volume: s.volume } : next;
-	})
-);
+			if (!next.running) queued = null;
+			if (next.running && queued !== null && next.volume !== null) {
+				const v = queued;
+				queued = null;
+				s = { ...next, volume: v };
+				window.jukebox?.setVolume(v);
+				showVol(v);
+			} else {
+				s = volDrag && s.volume !== null && next.volume !== null ? { ...next, volume: s.volume } : next;
+			}
+		})
+	);
 	// In a plain browser (no Electron) there is no bridge: show a demo so the skin can be looked at.
 	onMount(() => {
 		if (window.jukebox) return;
@@ -611,13 +873,48 @@
 	});
 </script>
 
-<div class="stage" class:stage--playing={playing} class:stage--drop={anim?.phase === 'drop'} style="--zoom: {zoom}">
+{#snippet petButton(i:number)}
+	<canvas class="companion" width="128" height="128" aria-hidden="true"
+		use:sprite={{i,row:offsets[i]+(editing ? draftCoats : coats)[i],collar:activeLayout.collar,reward:reactions[i],perched:!playing}}></canvas>
+	<button class="petTarget" title={'Click to pet or offer ' + food[i]}
+		aria-label={'Pet ' + companions[i] + ' or feed ' + food[i]}
+		onpointerenter={() => interactive(true)} onpointerleave={() => interactive(false)}
+		onclick={() => reward(i)}>
+		{#key reactions[i]}
+			{#if reactions[i]}
+				{#if reactions[i] < 0}<img src={snacks[i]} alt="" draggable="false" />{/if}
+				<span class="heart" aria-hidden="true"></span>
+			{/if}
+		{/key}
+	</button>
+{/snippet}
+
+{#snippet record(disc: { from: Run[]; to: Run[]; phase: Phase; back: boolean })}
+	<div class="drive" data-phase={disc.phase} data-back={disc.back} aria-hidden="true">
+		<div class="disc disc--from">
+			<svg viewBox="0 0 16 16" shape-rendering="crispEdges">
+				{#each disc.from as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
+			</svg>
+		</div>
+		<div class="disc disc--to">
+			<svg viewBox="0 0 16 16" shape-rendering="crispEdges">
+				{#each disc.to as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
+			</svg>
+		</div>
+	</div>
+{/snippet}
+
+
+<div class="stage" style:left={"clamp(0px, 100vw - 1160px, " + (margins[0] || pendingOrigin[0]) + "px)"}
+	style:top={"clamp(0px, 100vh - 964px, " + (margins[1] || pendingOrigin[1]) + "px)"} class:stage--playing={playing} class:stage--drop={anim?.phase === 'drop'} style="--zoom: {zoom}">
 	<p
 		class="line"
 		class:line--flash={!!flash}
 		class:line--warn={!flash && !!warning}
 		class:line--show={!!flash || !!warning || songShown}
 		class:line--below={lineBelow}
+		class:aboveBird={!!(petMask & 4) && !lineBelow}
+		class:hideForMenu={menuOpen}
 		aria-hidden={songShown && !flash && !warning}
 		aria-live="polite"
 		bind:this={lineEl}
@@ -698,27 +995,16 @@
 			onpointermove={onMove}
 			onpointerup={onUp}
 			onpointercancel={onUp}
+			onlostpointercapture={onUp}
 			onkeydown={onKey}
 			onwheel={onWheel}
 			onclick={(e) => e.detail === 0 && press()}
 		>
-			<svg class="cube" viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">
-				<g transform="matrix(1 0.5 -1 0.5 16 0)">
-					{#each TOP as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
-				</g>
-				<g transform="matrix(1 0.5 0 1 0 8)">
-					{#each SIDE as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
-					<rect width="16" height="16" fill="#000" opacity="0.12" />
-				</g>
-				<g transform="matrix(1 -0.5 0 1 16 16)">
-					{#each SIDE as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
-					<rect width="16" height="16" fill="#000" opacity="0.3" />
-				</g>
-			</svg>
+			<canvas class="cube" width="640" height="640" use:drawCube={{ ...visibleFinish }} aria-hidden="true"></canvas>
 		</button>
 
 		<!-- Same viewBox and the faces' own matrices as the cube, so the controls lie flat on its faces. -->
-		<svg class="pads" viewBox="0 0 32 32" shape-rendering="crispEdges">
+		<svg class="pads" class:showControls={editing && !choosingPets} viewBox="0 0 32 32" shape-rendering="crispEdges">
 			{#snippet tool(x: number, y: number, label: string, sprite: Run[], act: () => void, pressed?: boolean)}
 				<g transform="translate({x} {y}) scale(0.3)">
 					<g
@@ -739,7 +1025,7 @@
 						<rect class="pad__hit" x="-1" y="-1" width="12" height="13" fill="transparent" />
 						<rect x="0" y="11" width="10" height="1" fill="#000" opacity="0.4" />
 						<g class="pad__body">
-							{#each sprite as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
+							{#each sprite as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={controlColor(p.c, visibleFinish)} />{/each}
 							<rect class="pad__shade" width="10" height="11" fill="#000" opacity="0.18" />
 							<rect class="pad__focus" x="-1.5" y="-1.5" width="13" height="14" fill="none" stroke="#fff" stroke-width="1.5" />
 						</g>
@@ -757,7 +1043,7 @@
 				{@render tool(2, TOOL_Y, 'Minimize jukebox', MINIMIZE, minimize)}
 			</g>
 
-			{#if s.volume !== null}
+			{#if s.running || s.volume !== null}
 				<!-- The left face's matrix: the volume slider lies on it in perspective. -->
 				<g bind:this={faceL} transform="matrix(1 0.5 0 1 0 8)">
 					<g
@@ -768,7 +1054,9 @@
 						aria-orientation="vertical"
 						aria-valuemin="0"
 						aria-valuemax="100"
-						aria-valuenow={Math.round(s.volume * 100)}
+						aria-valuenow={Math.round((level ?? 0.5) * 100)}
+						aria-valuetext={level === null ? "Choose a volume for local playback" : queued !== null ? "Queued: " + Math.round(queued * 100) + "%" : undefined}
+						onwheel={onWheel}
 						onpointerenter={() => interactive(true)}
 						onpointerleave={() => {
 							if (!volDrag) interactive(false);
@@ -777,16 +1065,17 @@
 						onpointermove={volMove}
 						onpointerup={volUp}
 						onpointercancel={volUp}
+						onlostpointercapture={volUp}
 						onkeydown={volKey}
 					>
 						<rect class="vol__hit" x="1" y="1" width="7" height="14" fill="transparent" />
 						<!-- The groove, a slim slot: far (left) edge shadowed, near edge catching light. -->
-						<rect x={TRACK.x - 0.5} y={TRACK.top - 0.5} width="0.5" height={TRACK.len + 1} fill="#24180f" />
-						<rect x={TRACK.x} y={TRACK.top} width="1" height={TRACK.len} fill="#1a0f08" />
-						<rect x={TRACK.x + 1} y={TRACK.top} width="0.5" height={TRACK.len + 0.5} fill="#8a5532" opacity="0.7" />
-						<g transform="translate({TRACK.x + 0.5 - KNOB.w / 2} {knobY})">
+						<rect x={TRACK.x - 0.5} y={TRACK.top - 0.5} width="0.5" height={TRACK.len + 1} fill={controlColor('#24180f', visibleFinish)} />
+						<rect x={TRACK.x} y={TRACK.top} width="1" height={TRACK.len} fill={controlColor('#1a0f08', visibleFinish)} />
+						<rect x={TRACK.x + 1} y={TRACK.top} width="0.5" height={TRACK.len + 0.5} fill={controlColor('#8a5532', visibleFinish)} opacity="0.7" />
+						<g opacity={level === null ? 0.65 : 1} transform="translate({TRACK.x + 0.5 - KNOB.w / 2} {knobY})">
 							<rect x="0" y={KNOB.h} width={KNOB.w} height="1" fill="#000" opacity="0.4" />
-							{#each KNOB_SPRITE as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
+							{#each KNOB_SPRITE as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={controlColor(p.c, visibleFinish)} />{/each}
 							<rect class="vol__shade" width={KNOB.w} height={KNOB.h} fill="#000" opacity="0.12" />
 							<rect class="vol__focus" x="-0.5" y="-0.5" width={KNOB.w + 1} height={KNOB.h + 1} fill="none" stroke="#fff" stroke-width="0.4" />
 						</g>
@@ -810,7 +1099,7 @@
 							<rect class="pad__hit" x="-1.5" y="-1.5" width="9" height="10" fill="transparent" />
 							<rect x="0" y="7" width="6" height="1" fill="#000" opacity="0.4" />
 							<g class="pad__body">
-								{#each pad.sprite as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
+								{#each pad.sprite as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={controlColor(p.c, visibleFinish)} />{/each}
 								<rect class="pad__shade" width="6" height="7" fill="#000" opacity="0.18" />
 								<rect class="pad__focus" x="-1" y="-1" width="8" height="9" fill="none" stroke="#fff" stroke-width="0.8" />
 							</g>
@@ -837,60 +1126,161 @@
 				onpointermove={sizeMove}
 				onpointerup={sizeUp}
 				onpointercancel={sizeUp}
+				onlostpointercapture={sizeUp}
 				onkeydown={sizeKey}
 			>
 				<polygon class="pad__hit" points={PEG.hit} fill="transparent" />
 				<!-- where the peg meets the lid: a soft dark patch on the wood -->
 				<polygon points={PEG.shadow} fill="#000" opacity="0.38" />
 				<g class="pad__body">
-					<polygon points={PEG.left} fill="#8a5330" />
-					<polygon points={PEG.right} fill="#573320" />
-					<polygon points={PEG.top} fill="#cf935f" />
-					<polyline points={PEG.edge} fill="none" stroke="#e8b283" stroke-width="0.25" stroke-linejoin="round" />
+					<polygon points={PEG.left} fill={controlColor('#8a5330', visibleFinish)} />
+					<polygon points={PEG.right} fill={controlColor('#573320', visibleFinish)} />
+					<polygon points={PEG.top} fill={controlColor('#cf935f', visibleFinish)} />
+					<polyline points={PEG.edge} fill="none" stroke={controlColor('#e8b283', visibleFinish)} stroke-width="0.25" stroke-linejoin="round" />
 					<polygon class="pad__shade" points={PEG.all} fill="#000" opacity="0.14" />
 					<polygon class="pad__focus" points={PEG.all} fill="none" stroke="#fff" stroke-width="0.4" stroke-linejoin="round" />
 				</g>
 			</g>
 		</svg>
+		{#if petMask & 4}
+			<span class="bird" use:fly={{ left: activeLayout.birdLeft, start: anim ? flightStart : 0, duration: ANIM_END,
+					room: (place.roomAboveBase ?? 500) / (200 * zoom),
+					leftRoom: (place.leftRoom ?? 500) / (200 * zoom), rightRoom: (place.rightRoom ?? 500) / (200 * zoom) }}>{@render petButton(2)}</span>
+		{/if}
 		</div>
 
+		{#each sidePets as pet (pet.i)}
+			<span class="ground" class:dog={pet.i === 1} use:walk={{ ...pet, start: anim ? flightStart : 0, duration: ANIM_END,
+				chase: !!(petMask & 4) && !pet.pair && Math.min(place.leftRoom ?? 500, place.rightRoom ?? 500) >= 255 * zoom,
+				reverse: activeLayout.birdLeft }}>{@render petButton(pet.i)}</span>
+		{/each}
 		<span class="notes" aria-hidden="true">
 			{#each notes as n (n.id)}
-				<svg class="note" viewBox="0 0 6 8" shape-rendering="crispEdges" style="--hue: {n.hue}; --dx: {n.dx}; --nv: {n.m}">
+				<svg class="note" viewBox="0 0 6 8" shape-rendering="crispEdges" style="--hue: {n.hue}; --dx: {n.dx}; --nv: {n.m * (editing ? draftSize : noteSize) / 100}">
 					{#each NOTE as p, i (i)}<rect x={p.x + 0.4} y={p.y + 0.4} width={p.w} height="1" fill="rgba(0,0,0,0.55)" />{/each}
 					{#each NOTE as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill="currentColor" />{/each}
 				</svg>
 			{/each}
 		</span>
 
-		{#if anim}
-			<div class="drive" data-phase={anim.phase} data-back={anim.back} aria-hidden="true">
-				<div class="disc disc--from">
-					<svg viewBox="0 0 16 16" shape-rendering="crispEdges">
-						{#each anim.from as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
-					</svg>
-				</div>
-				<div class="disc disc--to">
-					<svg viewBox="0 0 16 16" shape-rendering="crispEdges">
-						{#each anim.to as p, i (i)}<rect x={p.x} y={p.y} width={p.w} height="1" fill={p.c} />{/each}
-					</svg>
-				</div>
-			</div>
-		{/if}
+		{#if anim}{@render record(anim)}{/if}
 
 		{#if menuOpen}
 			<!-- The settings panel: the game's grey inventory window, laid over the jukebox. -->
 			<div
 				class="menu"
+				class:custom={editing}
+				style:height={menuHeight + "px"}
+				style:translate={panel.x + "px " + panel.y + "px"}
 				role="dialog"
-				aria-label="Settings"
+				aria-label={editing ? "Appearance" : "Settings"}
 				tabindex="-1"
 				onpointerenter={() => interactive(true)}
 				onpointerleave={() => interactive(false)}
 			>
+				<button class="grip" title="Drag to move · Double-click to reset" onpointerdown={grab} onpointermove={slide} ondblclick={() => moved = null} aria-label="Drag to move menu, double-click to reset">⠿ {editing ? "Appearance" : "Settings"} ⠿</button>
 				<button bind:this={closeBtn} type="button" class="mc-btn menu__x" aria-label="Close settings" onclick={() => (playClick(), closeMenu())}>X</button>
+				{#if editing}
+					<div class="tabs">
+						<button class="mc-btn" aria-pressed={!choosingPets} onclick={() => choosingPets = false}>Colors</button>
+						<button class="mc-btn" aria-pressed={choosingPets} onclick={() => choosingPets = true}>Pets</button>
+					</div>
+					{#if choosingPets}
+						<div class="demo" aria-label="Pet animation preview" role="group">
+							{#if !draftPets}<small class="sampleLabel">All pets</small>{/if}
+							{#key previewRun}
+							<div class="mini" aria-hidden="true">
+								<canvas class="cube" width="160" height="160" use:drawCube={{ ...draft }}></canvas>
+								{#if previewMask & 4}
+									<span class="miniPet" use:fly={{ left: draftLayout.birdLeft !== previewSwap,
+										start: previewStart, duration: ANIM_END, room: 2.35, leftRoom: 2, rightRoom: 2 }}><canvas width="128" height="128" use:sprite={{i:2,row:offsets[2]+draftCoats[2],collar:""}}></canvas></span>
+								{/if}
+								{#each previewSeats as pet (pet.i)}
+									<span class="miniPet" use:walk={{ ...pet, start: previewStart, duration: ANIM_END,
+											chase: !!(previewMask & 4), reverse: draftLayout.birdLeft }}><canvas width="128" height="128" use:sprite={{i:pet.i,row:offsets[pet.i]+draftCoats[pet.i],collar:draftLayout.collar}}></canvas></span>
+								{/each}
+								{#if previewStart}
+									{#key previewStart}
+										{@render record({ from: discFor('preview-a'), to: discFor('preview-b'), phase: previewPhase, back: false })}
+									{/key}
+								{/if}
+							</div>
+							{/key}
+						</div>
+						<div class="demoButtons">
+							<button type="button" class="mc-btn" aria-label="Preview disc change" onclick={() => previewMotion('record')}>{previewStart ? '▶ Replay disc' : '▶ Test disc change'}</button>
+							<button type="button" class="mc-btn" disabled={previewSwap} onclick={() => previewMotion('walk')}>{previewMask & 3 ? '▶ Test walk' : '▶ Test flight'}</button>
+						</div>
+						<div class="petSettings">
+							<button class="mc-btn" aria-label="Swap cat and wolf" title="Swap cat and wolf" onclick={() => { draftLayout.swap = !draftLayout.swap; playClick(); }}>
+								Swap sides
+							</button>
+							<button class="mc-btn" aria-label="Switch parrot side" title="Switch parrot side" onclick={() => { draftLayout.birdLeft = !draftLayout.birdLeft; playClick(); }}>
+								{draftLayout.birdLeft ? 'Bird left' : 'Bird right'}
+							</button>
+						</div>
+						<label class="collar">Wolf collar
+							<input type="color" bind:value={draftLayout.collar} />
+							{draftLayout.collar.toUpperCase()}
+						</label>
+						<small class="hint">Click a pet to pet or feed it</small>
+						{#each companions as pet, i}
+							<div class="petChoices">
+								<button type="button" class="mc-btn" aria-label={pet} aria-pressed={!!(draftPets & (1 << i))}
+									onclick={() => { draftPets ^= 1 << i; playClick(); }}>
+									<span class="pet petIcon" class:wolf={i === 1} style:--row={rowPosition(i, i === 2)} style:--collar={draftLayout.collar} aria-hidden="true"></span>
+									{pet} {draftPets & (1 << i) ? 'on' : 'off'}
+								</button>
+								<div class="variants">
+									<span aria-live="polite">{variants[i][draftCoats[i]].name}</span>
+									<button class="mc-btn" aria-label={'Previous ' + pet} onclick={() => cycle(i, -1)}>‹</button>
+
+									<button class="mc-btn" aria-label={'Next ' + pet} onclick={() => cycle(i, 1)}>›</button>
+								</div>
+							</div>
+						{/each}
+					{:else}
+					<div class="preview">
+						<canvas width="192" height="192" use:drawCube={{ ...draft }} aria-label="Jukebox preview"></canvas>
+						<div class="colors">
+							{#each presets as [name, color]}
+								<button type="button" class="swatch" title={name} aria-label={name}
+									aria-pressed={draft.color === color && draft.tint === (name === 'Oak' ? 0 : 100)}
+									style:background={color} onclick={() => draft = { ...original, color, tint: name === 'Oak' ? 0 : 100 }}></button>
+							{/each}
+							<div class="picker">
+								<input type="color" aria-label="Custom color" value={draft.color}
+									oninput={(e) => draft = { ...draft, color: e.currentTarget.value, tint: draft.tint || 100 }} />
+								<input class="hex" aria-label="Hex color" maxlength="7" spellcheck="false" value={draft.color.toUpperCase()}
+									oninput={(e) => {
+										const hex = e.currentTarget.value.replace(/^#/, '');
+										if (/^[0-9a-f]{6}$/i.test(hex)) draft = { ...draft, color: '#' + hex.toLowerCase(), tint: draft.tint || 100 };
+									}}
+									onblur={(e) => e.currentTarget.value = draft.color.toUpperCase()} />
+							</div>
+						</div>
+					</div>
+
+					<label class="adjust">
+						<span>Note size</span><output>{draftSize}%</output>
+						<input type="range" min="25" max="250" step="5" bind:value={draftSize} aria-label="Note size" />
+					</label>
+					{#each controls as [label, key, min, max]}
+						<label class="adjust">
+							<span>{label}</span><output>{draft[key]}%</output>
+							<input type="range" {min} {max} bind:value={draft[key]} aria-label={label} />
+						</label>
+					{/each}
+					{/if}
+					{#if saveError}<span role="alert">Could not save settings.</span>{/if}
+					<div class="actions">
+						<button class="mc-btn" onclick={() => { if (choosingPets) { draftPets = 0; draftCoats = [0,0,0]; draftLayout = { ...defaultLayout }; } else { draft = { ...original }; draftSize = 100; } }}>Reset</button>
+						<button class="mc-btn" onclick={() => appearance(false)}>Back</button>
+						<button class="mc-btn save" onclick={saveFinish}>Save</button>
+					</div>
+				{:else}
 				<div class="menu__checks">
-					{#each [{ label: 'Boot on Spotify startup', on: loginOn, act: toggleLogin }, { label: 'Always on top', on: onTop, act: toggleOnTop }, { label: 'Click sounds', on: clickSounds, act: toggleClickSounds }] as c (c.label)}
+					{#each [{ label: 'Start at login', on: loginOn, act: toggleLogin }, { label: 'Always on top', on: onTop, act: toggleOnTop }, { label: 'Click sounds', on: clickSounds, act: toggleClickSounds }] as c (c.label)}
 						<button type="button" class="menu__check" role="checkbox" aria-checked={c.on} onclick={c.act}>
 							<span class="menu__box">
 								{#if c.on}
@@ -905,9 +1295,19 @@
 						</button>
 					{/each}
 				</div>
+				<div class="clickLevel">
+					<label for="click-volume">Click volume</label>
+					<output>{clickVolume}%</output>
+					<input id="click-volume" type="range" min="0" max="100" value={clickVolume}
+						oninput={(e) => adjustClick(e.currentTarget.valueAsNumber)}
+						onchange={() => playClick()} />
+					<button class="mc-btn" disabled={!clickSounds || !clickVolume} onclick={() => playClick()}>Test</button>
+				</div>
+				<button type="button" class="mc-btn" bind:this={appearanceBtn} onclick={() => appearance(true)}>Appearance</button>
 				<button type="button" class="mc-btn menu__quit" class:menu__quit--confirm={confirming} onclick={pressQuit}>
 					{confirming ? 'Confirm?' : 'Close jukebox'}
 				</button>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -916,8 +1316,8 @@
 <style>
 	.stage {
 		position: relative;
-		width: 100%;
-		height: 100%;
+		width: 1160px;
+		height: 964px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -925,7 +1325,7 @@
 		gap: 10px;
 		/* Room under the box for the cast shadow, which falls toward the viewer (up to ~44px at the
 		   screen's edges) plus its soft glow. Must match BOTTOM_PAD in electron/main.mjs. */
-		padding-bottom: 64px;
+		padding-bottom: 464px;
 		/* Everything is sized from --k, the block's scale against portfolioSite's 104px jukebox, so
 		   the notes keep that project's proportions (18x24px, rising 64px, drifting 30px at 104px). */
 		--k: calc(1.923 * var(--zoom, 1)); /* --zoom is the user's size, 0.45..1; 1 is the default and largest */
@@ -1009,7 +1409,10 @@
 	.menu {
 		position: absolute;
 		left: 50%;
-		bottom: calc(var(--size) * 0.14);
+		top: 100%;
+		align-content:space-between;
+		grid-template-columns:minmax(0,1fr);
+		grid-auto-rows:max-content;
 		z-index: 5;
 		/* Narrower than the 200px box, and raised off its bottom edge, so the lid and the box's sides
 		   still show around it. Monocraft is wide, so the longer labels wrap onto a second line. */
@@ -1029,6 +1432,105 @@
 		cursor: default;
 	}
 
+	.clickLevel {
+		display:grid; grid-template-columns: 1fr 48px; align-items:center; gap:4px;
+		font-size:11px; border-top:2px solid #888; padding-top:6px;
+	}
+	.clickLevel output { text-align:right; }
+	.clickLevel input { width:100%; min-width:0; accent-color:#454159; cursor:pointer; margin:0; }
+	.clickLevel button { min-height:24px; font-size:10px; }
+	.clickLevel button:disabled { opacity:0.55; cursor:default; }
+	.hint {text-align:center;font-size:10px;}
+	.demo {
+		position:relative; height:142px; overflow:hidden;
+		background:linear-gradient(#232230, #48485c 79%, #343744 79%);
+		box-shadow:inset 2px 2px #191920, inset -2px -2px white;
+	}
+	.mini {
+		--size:54px; isolation:isolate; position:absolute; bottom:19px; left:50%;
+		width:var(--size); height:var(--size); transform:translateX(-50%);
+	}
+	.miniPet { position:absolute; width:100%; height:100%; left:0; bottom:0; transform-origin:50% 100%; will-change:transform; }
+	.miniPet canvas { display:block; width:100%; height:100%; image-rendering:pixelated; }
+	.petTarget { position:absolute; inset:15% 20%; pointer-events:auto; cursor:pointer; background:none; border:none; padding:0; }
+	.bird .petTarget { inset:16% 30%; }
+	.petTarget > * { pointer-events:none; position:absolute; left:50%; top:0; }
+	.dog .petTarget img { left:20%; top:32%; }
+	.bird .petTarget img { left:16%; top:38%; }
+	.petTarget img { left:80%; top:30%; width:clamp(16px,55%,32px); image-rendering:pixelated; animation:nibble 1.5s forwards; }
+	.heart {
+		width:clamp(46px,105%,88px); aspect-ratio:96/80;
+		transform:translate(-50%,-100%);
+		background:url('./hearts.png') no-repeat 0 0 / 3200% 100%;
+		image-rendering:pixelated;
+		animation:hearts 1.33s steps(32,jump-none) both;
+	}
+	img + .heart { animation-delay:.5s; animation-duration:1s; }
+	@keyframes hearts {
+		from { background-position-x:0; opacity:0; }
+		4%,96% { opacity:1; }
+		to { background-position-x:100%; opacity:0; }
+	}
+	@keyframes nibble {
+		from { transform:translate(-50%,-90%) rotate(-22deg); }
+		16% { transform:translate(-50%,0) rotate(15deg); }
+		32% { transform:translate(-50%,20%) scale(.8); }
+		50% { transform:translate(-50%,0) rotate(-15deg) scale(.8); }
+		66% { transform:translate(-50%,20%) scale(.55); }
+		83% { transform:translate(-50%,0) rotate(15deg) scale(.55); }
+		to { transform:translate(-50%,15%) scale(0); }
+	}
+	.sampleLabel { position:absolute; left:8px; top:7px; font-size:10px; color:#eee; }
+	.demoButtons { display:grid; grid-template-columns:1.6fr 1fr; gap:4px; }
+	.demoButtons .mc-btn { background:#385579; padding:0; font-size:10px; }
+	.petSettings { display:grid; grid-template-columns:1fr 1fr; gap:4px; }
+	.petSettings .mc-btn { font-size:11px; }
+	.collar { display:flex; align-items:center; justify-content:space-between; }
+	.collar input { cursor:pointer; height:24px; width:56px; }
+	.pet {
+		display:block; pointer-events:none; aspect-ratio:1;
+		background: url('./companions.png') no-repeat 0 var(--row, 0%) / 1600% 3000%;
+		--mask-row:var(--row, 0%);
+		mask-position:0 var(--mask-row);
+		image-rendering:pixelated;
+	}
+	.ground, .bird { position:absolute; pointer-events:none; aspect-ratio:1; }
+	.companion { width:100%; height:100%; display:block; image-rendering:pixelated; filter:drop-shadow(0 3px 2px #0005); }
+	.wolf::after {
+		content:''; position:absolute; inset:0; background:var(--collar);
+		mask-image:url('./collars.png'); mask-size:1600% 3000%; mask-repeat:no-repeat;
+		mask-position:inherit;
+	}
+	.petIcon { position:relative; }
+	.line.hideForMenu { visibility:hidden; }
+	.line.aboveBird { margin-bottom:calc(-50px + var(--size) * 0.26); position:relative; z-index:3; }
+	.petChoices .mc-btn { font-size:10px; display:flex; align-items:center; justify-content:center; padding:2px 0; }
+	.petChoices button[aria-pressed=true] { background:#426242; outline:2px solid #fff; }
+	.petIcon { width:28px; }
+	.tabs { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-left:0; }
+	.tabs button[aria-pressed=true] { background:#49436c; }
+	.petChoices { min-height:32px; display:grid; grid-template-columns:95px 1fr; gap:8px; align-items:center; }
+	.variants { min-width:0; display:grid; grid-template-columns:24px minmax(0,1fr) 24px; align-items:center; text-align:center; gap:4px; }
+	.variants span { overflow-wrap:anywhere; min-width:0; grid-column:2; grid-row:1; min-height:22px; font-size:10px; display:grid; place-items:center; }
+	.variants .mc-btn { font: bold 18px sans-serif; padding:0; }
+	.menu.custom { gap:4px; width: 272px; padding: 28px 12px 12px; font-size: 12px; }
+
+	.preview { display: flex; align-items: center; gap: 12px; }
+	.preview canvas {
+		width: 96px; height: 96px; image-rendering: pixelated; padding: 6px;
+		background: repeating-conic-gradient(#54565a 0 25%, #606266 0 50%) 0 0 / 16px 16px;
+		box-shadow: inset 2px 2px #333, inset -2px -2px white;
+	}
+	.colors { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; flex: 1; }
+	.swatch { height: 25px; border: 2px solid #282326; cursor: pointer; box-shadow: inset 2px 2px #fff5, inset -2px -2px #0004; }
+	.swatch[aria-pressed=true], .swatch:hover { outline: 2px solid white; }
+	.picker { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+	.picker .hex { width: 84px; background: #333; color: white; font: inherit; padding: 4px; user-select: text; }
+	.picker input[type=color] { width: 38px; height: 26px; cursor: pointer; padding: 0; }
+	.adjust { display: grid; grid-template-columns: 1fr auto; }
+	.adjust input { grid-column: 1 / -1; width: 100%; margin: 2px 0 0; accent-color: #454159; cursor: pointer; }
+	.actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+	.actions .save { background-color: #41623b; }
 	.mc-btn {
 		position: relative;
 		display: grid;
@@ -1060,6 +1562,8 @@
 	}
 
 	/* Small, and tucked right into the panel's top-left corner (its rim is 2px, so 3px in from it). */
+	.grip { position:absolute; inset:2px 4px auto 24px; height:23px; font:inherit; font-size:11px; color:#333; background:transparent; border:none; cursor:grab; touch-action:none; }
+	.grip:active {cursor:grabbing;}
 	.menu__x {
 		position: absolute;
 		top: 3px;
@@ -1075,6 +1579,7 @@
 			inset -2px -2px 0 1px #3a3a3a;
 	}
 
+	.menu [role=alert] { position:absolute; top:3px; right:6px; background:#c6c6c6; color:#850c0c; font-size:10px; }
 	.menu__checks {
 		display: grid;
 		gap: 4px;
@@ -1174,6 +1679,7 @@
 
 	/* ── The jukebox ── */
 	.rig {
+		isolation:isolate;
 		position: relative;
 		width: var(--size);
 		height: calc(var(--size) + 56px);
@@ -1305,6 +1811,8 @@
 		opacity: 0;
 		transition: opacity 0.18s ease;
 	}
+
+	.pads.showControls { opacity: 1; }
 
 	/* Shown while the pointer is over the box, a button or the slider (so moving between them never
 	   flickers), while the slider is being dragged, or when a control has keyboard focus. NOT while the

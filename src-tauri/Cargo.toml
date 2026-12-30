@@ -1,6 +1,6 @@
 [package]
 name = "jukebox"
-version = "1.0.4"
+version = "1.0.15"
 description = "A Minecraft-style jukebox mini-player that opens by itself when Spotify does."
 edition = "2021"
 rust-version = "1.80"
@@ -31,3 +31,13 @@ strip = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "NSTrackingArea"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Foundation", "Media_Control", "System", "Win32_Media_Audio",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_WinRT"
+] }
+
+[dev-dependencies]
+png = "0.18"
