@@ -72,7 +72,7 @@ The Tauri Windows provider uses the Windows media session and Core Audio APIs di
 and tagged releases ship these Rust installers (see Releasing).
 
 ### Releasing
-After security review, push a version tag matching package.json, such as `v1.0.15`. Keep Cargo.toml and both lockfiles in sync. The Release workflow tests both platforms before publishing either installer. Running the workflow manually only produces build artifacts.
+After security review, push a version tag matching package.json, such as `v1.0.15`. Keep Cargo.toml and both lockfiles in sync. The Release workflow tests both platforms before publishing either installer. Pushes to main and manual runs test the source. For a manual packaging check, select **Build installer artifacts after testing**. Only a version tag publishes a release.
 
 [GitHub Releases](https://github.com/Qrytics-2A/jukeboxSpotify/releases) includes Jukebox-Setup.exe for Windows, Jukebox.dmg for macOS and SHA256SUMS.txt for verification. Use the installer for your platform, not the source archive.
 
